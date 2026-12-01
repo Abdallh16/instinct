@@ -39,6 +39,17 @@ class MainActivity : Activity() {
     private var runThread: Thread? = null
     private var runner: AgentRunner? = null
     private var chromeTask = false
+    private val manager = AgentManager(maxConcurrent = 3, maxBrowser = 1)
+    private val lease = BrowserLease()
+    private var canvasOpen = false
+    private var canvasShown = false
+    private var selectedAgent = 0
+    private var savedComposer = ""
+    private lateinit var tabStrip: LinearLayout
+    private lateinit var canvasBtn: TextView
+    private var agentLogView: TextView? = null
+    private var agentInfoView: TextView? = null
+    private var tabSig = ""
     private var thinkingSince = 0L
     private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
     private lateinit var userView: WebView
@@ -98,8 +109,9 @@ class MainActivity : Activity() {
         userBrowser = BrowserController(userView, null) { popup, opened ->
             runOnUiThread { if (opened) { popup.setBackgroundColor(Color.WHITE); userHost.addView(popup, ViewGroup.LayoutParams(-1, -1)) } else userHost.removeView(popup) }
         }
-        AgentService.stopHook = { runOnUiThread { stopRun("تم إيقاف المهمة.") } }
+        AgentService.stopHook = { runOnUiThread { manager.stopAll(); stopRun("تم إيقاف المهمة.") } }
         showScreen("chat")
+        ticker.postDelayed({ uiTick() }, 1000)
     }
 
     private fun newController(view: WebView) = BrowserController(view, { crashedUrl -> recoverBrowserRenderer(crashedUrl) }) { popup, opened ->
@@ -172,7 +184,82 @@ class MainActivity : Activity() {
         prefs.edit().putString("sessions", all.toString()).apply()
     }
 
+    private fun fillTabs() {
+        val jobs = manager.list()
+        val sig = jobs.joinToString("|") { "${it.id}${it.status}" } + selectedAgent + screen
+        if (sig == tabSig) return
+        tabSig = sig
+        tabStrip.removeAllViews()
+        if (jobs.isEmpty()) return
+        tabStrip.addView(pillButton(if (screen == "chat") "💬 الشات ✓" else "💬 الشات") { selectedAgent = 0; showScreen("chat") }.apply { textSize = 11f })
+        jobs.takeLast(8).forEach { j ->
+            val icon = when (j.status) { "running" -> "⏳"; "done" -> "✅"; "stopped" -> "⏹"; else -> "⚠️" }
+            tabStrip.addView(pillButton("$icon #${j.id} ${j.title.take(12)}") { selectedAgent = j.id; showScreen("agent") }.apply { textSize = 11f })
+        }
+    }
+
+    private fun buildAgentTab() {
+        val j = manager.get(selectedAgent)
+        root.addView(buildHeader("وكيل #$selectedAgent", j?.title))
+        tabStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabStrip) })
+        tabSig = ""; fillTabs()
+        if (j == null) { root.addView(text("الوكيل ده مش موجود.", 13f, muted, false)); return }
+        agentInfoView = text("", 12f, muted, false)
+        root.addView(agentInfoView)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(pillButton("⏹ إيقاف") { manager.stop(j.id) }.apply { textSize = 11f })
+        if (j.mode == "browser") row.addView(pillButton(if (canvasOpen) "🖥 إغلاق اللوحة" else "🖥 اللوحة") { canvasOpen = !canvasOpen; showScreen("agent") }.apply { textSize = 11f })
+        root.addView(row)
+        if (canvasOpen && j.mode == "browser" && lease.owner == "job${j.id}") {
+            canvasShown = true
+            attachBrowserHost(LinearLayout.LayoutParams(-1, dp(240)).apply { topMargin = dp(6) })
+        }
+        agentLogView = text("", 12f, white, false).apply { setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(panel, 14); setTextIsSelectable(true) }
+        root.addView(ScrollView(this).apply { addView(agentLogView) }, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+        val cmd = EditText(this).apply { hint = "أمر أو رسالة لهذا الوكيل"; setTextColor(white); setHintTextColor(muted); textSize = 13f; setSingleLine(true); background = rounded(panel2, 12); setPadding(dp(10), 0, dp(10), 0) }
+        val send = pillButton("إرسال") {
+            val t = cmd.text.toString().trim()
+            if (t.isNotEmpty() && j.running) { j.inbox.add(t); j.log("📨 منك: ${t.take(150)}"); cmd.setText("") }
+        }
+        val cr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        cr.addView(cmd, LinearLayout.LayoutParams(0, dp(42), 1f)); cr.addView(send)
+        root.addView(cr)
+        refreshAgentTab()
+    }
+
+    private fun refreshAgentTab() {
+        val j = manager.get(selectedAgent) ?: return
+        agentInfoView?.text = manager.describe(j)
+        val t = j.logText() + if (!j.running && j.result.isNotBlank()) "\n\nالنتيجة:\n${j.result}" else ""
+        agentLogView?.let { if (it.text.toString() != t) it.text = t }
+    }
+
+    /** One UI tick per second: status text, tab strip, canvas button, agent log. */
+    private fun uiTick() {
+        try {
+            if (screen == "chat" && ::statusLabel.isInitialized) {
+                if (busy) {
+                    val secs = (android.os.SystemClock.uptimeMillis() - thinkingSince) / 1000
+                    statusLabel.text = (if (lastStatus.isBlank()) "بيفكر" else lastStatus) + " • ${secs}ث"
+                } else {
+                    val n = manager.active().size
+                    statusLabel.text = if (n > 0) "$n وكيل شغال في الخلفية" else "متصل وجاهز"
+                }
+                if (::canvasBtn.isInitialized) canvasBtn.visibility = if (lease.owner != null) View.VISIBLE else View.GONE
+                if (::tabStrip.isInitialized) fillTabs()
+                if (canvasShown != (canvasOpen && lease.owner != null)) showScreen("chat")
+            } else if (screen == "agent") {
+                if (::tabStrip.isInitialized) fillTabs()
+                refreshAgentTab()
+            }
+        } catch (_: Exception) { }
+        ticker.postDelayed({ uiTick() }, 1000)
+    }
+
     private fun showScreen(target: String) {
+        if (::composer.isInitialized && screen == "chat") try { savedComposer = composer.text.toString() } catch (_: Exception) { }
+        agentLogView = null; agentInfoView = null; canvasShown = false
         screen = target
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -187,7 +274,9 @@ class MainActivity : Activity() {
             "tools" -> buildTools()
             "settings" -> buildSettings()
             "takeover" -> buildTakeover()
+            "agent" -> buildAgentTab()
         }
+        if (target == "chat" && ::composer.isInitialized && savedComposer.isNotEmpty()) { composer.setText(savedComposer); composer.setSelection(composer.text.length) }
         if (target != "takeover") root.addView(bottomNav())
     }
 
@@ -214,7 +303,15 @@ class MainActivity : Activity() {
     private fun buildChat() {
         root.addView(buildHeader("AI Dopamine", "مساعدك الذكي • المتصفح أداة من أدواته"))
         statusLabel = text(if (busy) "بيفكر..." else "متصل وجاهز", 11f, muted, false)
-        root.addView(statusLabel)
+        val statusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        statusRow.addView(statusLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        canvasBtn = pillButton(if (canvasOpen) "🖥 إغلاق اللوحة" else "🖥 اللوحة") { canvasOpen = !canvasOpen; showScreen("chat") }.apply {
+            textSize = 11f; setPadding(dp(10), dp(4), dp(10), dp(4)); visibility = if (lease.owner != null) View.VISIBLE else View.GONE }
+        statusRow.addView(canvasBtn)
+        root.addView(statusRow)
+        tabStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabStrip) })
+        tabSig = ""; fillTabs()
         chatScroll = ScrollView(this).apply { isFillViewport = true }
         messagesColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -223,7 +320,8 @@ class MainActivity : Activity() {
         chatScroll.addView(messagesColumn)
         root.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         renderMessages()
-        if (busy) {
+        if (canvasOpen && lease.owner != null) {
+            canvasShown = true
             attachBrowserHost(LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(6); bottomMargin = dp(6) })
         }
 
@@ -375,6 +473,8 @@ class MainActivity : Activity() {
         }
 
     /** Stops the run right now: cancels the network call, wakes any dialog wait, frees the UI immediately. */
+    private fun maybeStopService() { if (!busy && manager.active().isEmpty()) try { AgentService.stop(this) } catch (_: Exception) { } }
+
     private fun stopRun(message: String) {
         if (!busy) return
         runToken++
@@ -383,28 +483,16 @@ class MainActivity : Activity() {
         try { runner?.cancel() } catch (_: Exception) { }
         humanLatch?.countDown(); takeoverLatch?.countDown()
         try { runThread?.interrupt() } catch (_: Exception) { }
-        try { AgentService.stop(this) } catch (_: Exception) { }
-        ticker.removeCallbacksAndMessages(null)
+        maybeStopService()
         chromeTask = false
+        lease.release("chat")
         ChromeAccessibilityService.instance?.resetTask()
         val current = sessions[currentSession]
         if (current != null && current.isNotEmpty() && current.last().content == "جاري التفكير...") { current.removeAt(current.lastIndex); current.add(ChatMessage("assistant", message)) }
         busy = false
+        maybeStopService()
         saveSessions()
         showScreen(if (screen == "takeover") "chat" else screen)
-    }
-
-    private fun startTicker(token: Int) {
-        ticker.removeCallbacksAndMessages(null)
-        val tick = object : Runnable {
-            override fun run() {
-                if (token != runToken || !busy) return
-                val secs = (android.os.SystemClock.uptimeMillis() - thinkingSince) / 1000
-                if (screen == "chat" && ::statusLabel.isInitialized) statusLabel.text = (if (lastStatus.isBlank()) "بيفكر" else lastStatus) + " • ${secs}ث"
-                ticker.postDelayed(this, 1000)
-            }
-        }
-        ticker.post(tick)
     }
 
     private fun sendMessage() {
@@ -435,10 +523,9 @@ class MainActivity : Activity() {
         stopRequested = false
         val token = ++runToken
         thinkingSince = android.os.SystemClock.uptimeMillis()
-        startTicker(token)
         try { AgentService.start(this, prompt.take(60)) } catch (_: Exception) { }
         val runId = try { memory.startRun(sessionId, prompt) } catch (_: Exception) { -1L }
-        val profile = try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }
+        val profile = (try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }) + "\n\n" + ORCHESTRATOR_NOTE
         val useChrome = chromeTask
         val thisRunner = AgentRunner(); runner = thisRunner
         runThread = Thread {
@@ -461,7 +548,7 @@ class MainActivity : Activity() {
             }
             if (token == runToken) {
                 try { if (runId > 0) memory.finishRun(runId, result) } catch (_: Exception) { }
-                try { AgentService.stop(this) } catch (_: Exception) { }
+                maybeStopService()
                 runOnUiThread {
                     if (token != runToken) return@runOnUiThread
                     val current = sessions[sessionId]
@@ -470,8 +557,9 @@ class MainActivity : Activity() {
                         current.add(ChatMessage("assistant", result))
                     }
                     busy = false
+                    maybeStopService()
                     chromeTask = false
-                    ticker.removeCallbacksAndMessages(null)
+                    lease.release("chat")
                     ChromeAccessibilityService.instance?.resetTask()
                     saveSessions()
                     if (screen == "chat") showScreen("chat")
@@ -490,6 +578,8 @@ class MainActivity : Activity() {
         val vision = prefs.getBoolean("vision", true)
         BrowserTools.register(registry, vision) { browser }
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
+        registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
+        ManagerTools.register(registry, manager) { title, mode, task, maxSteps -> spawnAgent(title, mode, task, maxSteps) }
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
         registry.register(AgentTools.wait())
@@ -509,6 +599,52 @@ class MainActivity : Activity() {
         }
         registry.register(AgentTools.askHuman(channel))
         registry.register(AgentTools.askHumanLogin(channel))
+        registry.register(AgentTools.terminate())
+        return registry
+    }
+
+    private val ORCHESTRATOR_NOTE = "ORCHESTRATOR ROLE: you are the chat the user talks to, and you manage sub-agents. Do quick tasks yourself. When there are 2 or more independent tasks, or a long task, start sub-agents with spawn_agent (at most 3 at once, 1 with the browser), each with a complete self-contained task, then tell the user what you started and STOP: results arrive in the chat by themselves. Do not poll them in a loop. Use list_agents/check_agent only when the user asks, message_agent to give a running agent new instructions, stop_agent to stop one. The user talks only to you."
+
+    private fun spawnAgent(title: String, mode: String, task: String, maxSteps: Int): String {
+        if (task.isBlank()) return "Error: task is required."
+        val endpoint = prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1"
+        val model = prefs.getString("model", "nvidia/nemotron-3.5-super-vl-120b-a12b") ?: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        val sessionId = currentSession
+        val profile = (try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }) +
+            "\n\nYou are a SUB-AGENT working for the chat orchestrator, not talking to the user. Do exactly your task, then answer with a short report (your final answer is delivered to the orchestrator and the user). If you need a login or a human decision you cannot get, stop and report that."
+        val cfg = AgentConfig(endpoint, model, apiKey, maxSteps, profile)
+        val (job, msg) = manager.spawn(title, mode, task, maxSteps, cfg, { j -> buildSubRegistry(j) }) { j ->
+            lease.release("job${j.id}")
+            runOnUiThread {
+                val list = sessions[sessionId]
+                if (list != null) {
+                    val icon = if (j.status == "done") "✅" else if (j.status == "stopped") "⏹" else "⚠️"
+                    list.add(ChatMessage("assistant", "$icon وكيل #${j.id} (${j.title}):\n${j.result}"))
+                    saveSessions()
+                    if (screen == "chat" && currentSession == sessionId) showScreen("chat")
+                }
+                maybeStopService()
+            }
+        }
+        if (job == null) return msg
+        try { AgentService.start(this, "وكلاء شغالين في الخلفية") } catch (_: Exception) { }
+        return "Started agent #${job.id} (${job.mode}, budget ${job.maxSteps} steps). It will report in the chat when done."
+    }
+
+    private fun buildSubRegistry(job: AgentJob): ToolRegistry {
+        val registry = ToolRegistry()
+        if (job.mode == "browser") {
+            BrowserTools.register(registry, prefs.getBoolean("vision", true)) { browser }
+            registry.guard("browser_") { if (lease.acquire("job${job.id}")) null else "The agent browser is in use by ${lease.owner}. Wait a bit and retry, or finish with what you have." }
+        }
+        registry.register(PlanTool())
+        MemoryTools.register(registry, memory)
+        registry.register(AgentTools.wait())
+        val channel = object : HumanChannel {
+            override fun ask(question: String, confirmOnly: Boolean): String? = askHumanBlocking("وكيل #${job.id}: $question", true)
+            override fun humanLogin(url: String?, why: String): Boolean = false
+        }
+        registry.register(AgentTools.askHuman(channel))
         registry.register(AgentTools.terminate())
         return registry
     }
@@ -840,6 +976,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        manager.stopAll()
         worker.shutdownNow()
         browserView.destroy()
         super.onDestroy()

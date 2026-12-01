@@ -155,6 +155,7 @@ class AgentRunner(private val backend: ChatBackend = ProviderApi()) {
         conversation: List<Pair<String, String>>,
         registry: ToolRegistry,
         listener: AgentListener? = null,
+        pollInbox: () -> String? = { null },
         cancelled: () -> Boolean = { false }
     ): String {
         require(config.apiKey.isNotBlank()) { "مفتاح API مطلوب" }
@@ -170,6 +171,7 @@ class AgentRunner(private val backend: ChatBackend = ProviderApi()) {
         var step = 0
         while (step < budget) {
             if (cancelled()) return "تم إيقاف المهمة."
+            while (true) { val note = pollInbox() ?: break; messages.put(JSONObject().put("role", "user").put("content", "[Message from the orchestrator/user while you work] $note")) }
             step++
             val message = requestStep(url, config, messages, registry, withTools = true)
             val calls = message.optJSONArray("tool_calls")
@@ -192,6 +194,11 @@ class AgentRunner(private val backend: ChatBackend = ProviderApi()) {
                 if (finished != null) {
                     messages.put(toolMessage(callId, "Skipped: the task already ended."))
                     continue
+                }
+                // Models sometimes invent a "done" tool. Treat it as the end of the task, never as another step.
+                if (!registry.has(name) && name.lowercase().replace("-", "_") in DONE_ALIASES) {
+                    val summary = listOf("summary", "answer", "result", "message", "final_answer", "text").map { args.optString(it) }.firstOrNull { it.isNotBlank() } ?: "تم."
+                    return summary
                 }
                 val result = registry.execute(name, args)
                 listener?.onToolResult(name, result.text.take(300))
@@ -219,6 +226,8 @@ class AgentRunner(private val backend: ChatBackend = ProviderApi()) {
         val wrap = try { requestStep(url, config, messages, registry, withTools = false).optString("content").trim() } catch (_: Exception) { "" }
         return if (wrap.isNotEmpty()) wrap else "وصلت لحد الخطوات ($budget). قل لي أكمل وأنا أكمل من حيث وقفت."
     }
+
+    private val DONE_ALIASES = setOf("task_complete", "task_completed", "complete_task", "complete", "done", "finish", "finish_task", "final_answer", "end_task", "task_done", "finished", "stop", "end")
 
     private fun requestStep(url: String, config: AgentConfig, messages: JSONArray, registry: ToolRegistry, withTools: Boolean): JSONObject {
         val payload = JSONObject()
@@ -265,7 +274,7 @@ class AgentRunner(private val backend: ChatBackend = ProviderApi()) {
         "You are AI Dopamine, a personal assistant on the user's phone. You can answer directly, or work in a web browser with tools. " +
         "Work step by step: for tasks with more than two actions, create a plan first and keep it updated. Act, then check the result of every action, then continue. " +
         "If a route fails, try another reasonable route and report what you tried. You have at most $budget tool steps; do not waste them. " +
-        "When the task is done call terminate with the final answer (or just answer in plain text if no tools were needed). " +
+        "FINISHING: as soon as the user's request is satisfied, END. Your very next message must be the final answer in plain text (or one terminate call), with no further tool call. Task complete is the end, not another step: do not re-verify, re-open, re-read or 'confirm' what a tool result already showed. Simple requests (open a site, one fact) take 1-3 steps: for example once the page is open, say it is open and stop. " +
         "Ask the user (ask_human) only for human-only steps: login, CAPTCHA, payment, permissions. ALWAYS ask for confirmation (ask_human kind=confirm) before irreversible actions: sending a message or email, buying, deleting, posting, changing account settings. " +
         "Never bypass authentication, CAPTCHA, paywalls or site security. Never type passwords yourself; ask the user to log in. " +
         "BROWSING RULES: use ONLY the in-app browser_* tools. Your browsing happens in your own background browser view, separate from the user's tabs; the user may be using the phone for other things, so never try to take them out of the app. Do not use chrome_* tools unless they are listed (the user turns them on per task), and then always start with chrome_open, which opens your own new tab; never touch the user's other Chrome tabs. If the user only asks you to open or look at a page (for example a login page), open it, describe what you see, and stop. Do not ask the user to log in unless the task cannot go on without it. " +

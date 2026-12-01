@@ -51,6 +51,17 @@ class ToolRegistry {
         return this
     }
 
+    /** Wrap every tool whose name starts with [prefix]: [check] runs first; a non-null text blocks the call. */
+    fun guard(prefix: String, check: () -> String?) {
+        tools.keys.filter { it.startsWith(prefix) }.forEach { n ->
+            val t = tools[n]!!
+            tools[n] = object : Tool {
+                override val name = t.name; override val description = t.description; override val parameters = t.parameters
+                override fun run(args: JSONObject): ToolResult = check()?.let { ToolResult(it) } ?: t.run(args)
+            }
+        }
+    }
+
     fun names(): Set<String> = tools.keys
     fun has(name: String) = tools.containsKey(name)
 
