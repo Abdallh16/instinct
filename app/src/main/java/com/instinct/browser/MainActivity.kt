@@ -355,6 +355,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
         }
         val heading = text(title, 22f, white, true)
+        heading.setOnLongClickListener {
+            val log = DebugLog.tail(12000).ifBlank { "(السجل فاضي)" }
+            (getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("agent.log", log))
+            android.widget.Toast.makeText(this, "تم نسخ سجل الوكيل (${log.length} حرف). الصقه في الشات.", android.widget.Toast.LENGTH_LONG).show(); true }
         row.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
         val action = pillButton(if (screen == "chat") "＋" else "⋯") {
             if (screen == "chat") newChat() else showScreen("chat")
