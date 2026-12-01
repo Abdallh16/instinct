@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_description">يسمح لـ AI Dopamine بقراءة شاشة Chrome فقط والضغط والكتابة والتمرير فيها بناءً على طلبك، وبتظهر دايمًا إشعار فيه زر إيقاف. مش بيقرأ أي تطبيق تاني. حقول كلمات السر والأكواد بتتخفى عن النموذج.</string>
+</resources>

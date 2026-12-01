@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,6 +88,7 @@ class BrowserControllerTest {
     }
 
     @Test fun snapshotListsNumberedElementsIncludingIframe() {
+        assumeTrue("WebView lacks DOCUMENT_START_SCRIPT (old emulator WebView)", androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
         val s = browser.navigateAndWait(url("/main"))
         assertTrue(s, s.contains("Interactive elements"))
         refOf(s, "button", "Open login"); refOf(s, "textbox", "Main email")
@@ -115,6 +117,7 @@ class BrowserControllerTest {
     }
 
     @Test fun typesIntoCrossOriginIframe() {
+        assumeTrue("WebView lacks DOCUMENT_START_SCRIPT (old emulator WebView)", androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
         val s = browser.navigateAndWait(url("/main"))
         val after = browser.typeText(refOf(s, "textbox", "Frame email"), "frame@x.com")
         assertTrue(after, after.contains("frame@x.com"))

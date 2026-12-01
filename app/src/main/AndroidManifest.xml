@@ -12,6 +12,11 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
         <service android:name=".AgentService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".ChromeAccessibilityService" android:exported="false"
+            android:label="AI Dopamine (Chrome)" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_service_config" />
+        </service>
         <activity
             android:name=".MainActivity"
             android:exported="true">
