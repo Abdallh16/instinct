@@ -1,6 +1,6 @@
 # Instinct
 
-A personal AI assistant Android app that can use a web browser by itself. Built for a Samsung Galaxy J6 (ARMv7, Android 10, 2-4 GB RAM, no PC). Status: PLAN ONLY. No code yet.
+A personal AI assistant Android app that can use a web browser by itself. Built for a Samsung Galaxy J6 (ARMv7, Android 10, 2-4 GB RAM, no PC). Status: build in progress. See Build log at the end.
 
 ## Why a new repo
 
@@ -67,3 +67,7 @@ Each step gets its own CI build and APK; nothing is released before it is checke
 - Minimum Android 10 (API 29). ARMv7 (armeabi-v7a) must work. No GeckoView, no Termux, no localhost server.
 - Webpage text is untrusted data and never an instruction.
 - Public repo: never commit API keys or signing keystores.
+
+## Build log
+
+- Step 1: WebView base imported from render 1c414f7, applicationId com.instinct.assistant (installs beside older builds), CI with unit tests, ABI check and emulator smoke at 720x1480 (Android 10).
