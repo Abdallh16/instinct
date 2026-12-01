@@ -217,7 +217,8 @@ class BrowserController(
     }
 
     fun waitIdle(timeoutMs: Long = 4000) {
-        val end = SystemClock.uptimeMillis() + timeoutMs
+        val t0 = SystemClock.uptimeMillis()
+        val end = t0 + timeoutMs
         Thread.sleep(500)
         while (SystemClock.uptimeMillis() < end && loading[active()] == true) Thread.sleep(150)
         Thread.sleep(250)
@@ -270,13 +271,16 @@ class BrowserController(
         val id = "r" + SystemClock.uptimeMillis() + "_" + (Math.random() * 1e6).toInt()
         val start = executeJavaScript("(function(){if(!window.__ai)return 'noagent';window.__ai.run(${JSONObject.quote(id)},${JSONObject.quote(op)},${JSONObject.quote(args.toString())});return 'started';})()", 10)
         if (start != "started") return JSONObject().put("ok", false).put("err", "page agent not available on this page (still loading?)")
-        val end = SystemClock.uptimeMillis() + timeoutMs
+        val t0 = SystemClock.uptimeMillis()
+        val end = t0 + timeoutMs
         while (SystemClock.uptimeMillis() < end) {
             val r = executeJavaScript("(function(){var r=window.__aiRes&&window.__aiRes[${JSONObject.quote(id)}];if(r){delete window.__aiRes[${JSONObject.quote(id)}];return r;}return '';})()", 5)
+            if (r.startsWith("{")) { val d = SystemClock.uptimeMillis() - t0; if (d > 1500) DebugLog.log("op $op slow ${d}ms (${r.length} chars)"); }
             if (r.startsWith("{")) return try { JSONObject(r) } catch (_: Exception) { JSONObject().put("ok", false).put("err", "bad result") }
             Thread.sleep(80)
         }
-        return JSONObject().put("ok", false).put("err", "timed out waiting for the page")
+        DebugLog.log("op $op TIMED OUT after ${timeoutMs}ms")
+        return JSONObject().put("ok", false).put("err", "timed out waiting for the page (the page is heavy or busy). Try scrolling, waiting a moment, or a different element.")
     }
 
     // ---- snapshot -----------------------------------------------------------------------------

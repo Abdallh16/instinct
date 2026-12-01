@@ -74,12 +74,31 @@ class ToolRegistry {
         return arr
     }
 
+    private val noTimeout = setOf("ask_human", "ask_human_login", "wait", "web_request", "execute_python", "terminate")
+
     fun execute(name: String, args: JSONObject): ToolResult {
         val tool = tools[name] ?: return ToolResult("Rejected: unknown tool '$name'. Available: ${tools.keys.joinToString()}")
-        return try {
-            tool.run(args)
-        } catch (e: Exception) {
-            ToolResult("Tool '$name' failed: ${e.javaClass.simpleName}: ${e.message}")
+        val t0 = android.os.SystemClock.uptimeMillis()
+        DebugLog.log("tool $name start ${args.toString().take(120)}")
+        val limit = when {
+            name in noTimeout || name.startsWith("mcp_") -> 0L
+            name == "file_download" -> 120_000L
+            else -> 60_000L
         }
+        val result: ToolResult = if (limit == 0L) {
+            try { tool.run(args) } catch (e: Exception) { ToolResult("Tool '$name' failed: ${e.javaClass.simpleName}: ${e.message}") }
+        } else {
+            val box = arrayOfNulls<ToolResult>(1)
+            val th = Thread({
+                box[0] = try { tool.run(args) } catch (e: Exception) { ToolResult("Tool '$name' failed: ${e.javaClass.simpleName}: ${e.message}") }
+            }, "tool-$name")
+            th.isDaemon = true; th.start(); th.join(limit)
+            if (th.isAlive) {
+                th.interrupt()
+                ToolResult("Tool '$name' timed out after ${limit / 1000}s and was abandoned. The page may be heavy or stuck. Try: browser_snapshot again, scroll, a different element, navigate elsewhere, or tell the user.")
+            } else box[0] ?: ToolResult("Tool '$name' returned nothing.")
+        }
+        DebugLog.log("tool $name done ${android.os.SystemClock.uptimeMillis() - t0}ms: ${result.text.take(100).replace('\n', ' ')}")
+        return result
     }
 }

@@ -44,7 +44,9 @@
   function localItems() {
     refs = {}; nextId = 1;
     var out = [], els = document.querySelectorAll(SEL), seen = [];
-    for (var i = 0; i < els.length && out.length < 70; i++) {
+    var t0 = Date.now(), cap = Math.min(els.length, 1500);
+    for (var i = 0; i < cap && out.length < 60; i++) {
+      if ((i & 31) === 31 && Date.now() - t0 > 700) break; // weak CPU / huge DOM: stop early with what we have
       var el = els[i];
       if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
       var r = visRect(el); if (!r) continue;

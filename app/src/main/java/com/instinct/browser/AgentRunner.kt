@@ -71,6 +71,12 @@ class ProviderApi(
     }
 
     private fun executeWithRetry(request: Request): JSONObject {
+        val t0 = android.os.SystemClock.uptimeMillis()
+        try { return executeWithRetry0(request).also { DebugLog.log("model call ok ${android.os.SystemClock.uptimeMillis() - t0}ms") } }
+        catch (e: Exception) { DebugLog.log("model call FAILED ${android.os.SystemClock.uptimeMillis() - t0}ms: ${e.javaClass.simpleName}: ${e.message?.take(120)}"); throw e }
+    }
+
+    private fun executeWithRetry0(request: Request): JSONObject {
         var lastError: IOException? = null
         for (attempt in 0..2) {
             if (cancelled) throw IOException("cancelled")
