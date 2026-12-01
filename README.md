@@ -82,3 +82,13 @@ Each step gets its own CI build and APK; nothing is released before it is checke
 - Agent browsing lives in its own look-only background view; the Tools tab is the user's separate browser (Google home, address bar searches Google).
 - Chrome mode is per task (chip in the composer, off by default), always opens its own new tab, and refuses other chrome_* tools until then.
 - Login takeover only after the user agrees in a dialog.
+
+### Round 2 and 3
+- Strict termination: finishing rule in the prompt, invented "done" tools end the run.
+- Canvas toggle: the agent browser view is hidden; a button shows while an agent uses the browser. The tools tab can open the agent's current page.
+- Orchestrator: the chat spawns up to 3 agents (1 on the browser): spawn_agent, list_agents, check_agent, message_agent, stop_agent; per-agent tabs.
+- Private workspace folder with file tools, browser download and upload. Shared SQLite memory v2 (importance, summaries).
+- web_request tool (https only, host-bound encrypted credentials, confirmation for non-GET). MCP client (remote streamable HTTP, approval for non-read-only tools).
+- Scheduled background tasks (AlarmManager, keep-alive service). Limits: schedules need the app opened after a reboot.
+- Python 3.11 through Chaquopy (armeabi-v7a and x86_64), execute_python runs in a separate process with a best-effort sandbox (not a security boundary).
+- Browser reliability: covered-element detection, re-aim, change check, one js-click retry. Diagnostics: rolling log (workspace/logs/agent.log, long-press the title to copy), hard per-tool timeouts, time-bounded snapshot.
