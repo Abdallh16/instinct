@@ -29,10 +29,10 @@ def _guard_path(fn, name):
 def _init(root):
     global _ROOT, _inited
     _ROOT = os.path.realpath(root)
-    os.makedirs(_ROOT, exist_ok=True)
-    os.chdir(_ROOT)
     if _inited:
         return
+    os.makedirs(_ROOT, exist_ok=True)
+    os.chdir(_ROOT)
     for m in _BLOCKED:
         sys.modules[m] = None  # import raises ImportError
     def _no(*a, **k):
@@ -43,7 +43,7 @@ def _init(root):
             setattr(os, n, _no)
     builtins.open = _guard_path(builtins.open, "open")
     io.open = builtins.open
-    for n in ["listdir", "scandir", "remove", "unlink", "rmdir", "mkdir", "makedirs", "rename", "replace", "chdir", "stat", "walk"]:
+    for n in ["listdir", "scandir", "remove", "unlink", "rmdir", "mkdir", "rename", "replace", "chdir", "stat", "walk"]:
         if hasattr(os, n):
             setattr(os, n, _guard_path(getattr(os, n), n))
     try:
