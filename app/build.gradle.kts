@@ -12,8 +12,8 @@ android {
         applicationId = "com.instinct.assistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 720
-        versionName = "0.7.2-r3c"
+        versionCode = 730
+        versionName = "0.7.3-r3d"
         ndk { abiFilters += listOf("armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

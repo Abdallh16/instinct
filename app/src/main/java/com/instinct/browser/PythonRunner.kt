@@ -60,9 +60,16 @@ class PythonRunner(context: Context) {
     /** Returns text for the model: stdout, stderr, or a timeout notice. */
     fun run(code: String, timeoutSec: Int): String = synchronized(lock) {
         try {
-            if (!ensureBound()) return "Python is not available (service did not start)."
             val latch = CountDownLatch(1); pending = latch; resultJson = null
-            service!!.send(Message.obtain(null, PythonService.MSG_RUN).apply { data = Bundle().apply { putString("code", code) }; replyTo = reply })
+            var sent = false
+            for (attempt in 1..4) {
+                try {
+                    if (!ensureBound()) { kill(); Thread.sleep(700); continue }
+                    service!!.send(Message.obtain(null, PythonService.MSG_RUN).apply { data = Bundle().apply { putString("code", code) }; replyTo = reply })
+                    sent = true; break
+                } catch (e: android.os.RemoteException) { kill(); Thread.sleep(700) }
+            }
+            if (!sent) return "Python is not available (service did not start)."
             if (!latch.await(timeoutSec.toLong().coerceIn(1, 120), TimeUnit.SECONDS)) { kill(); return "Timed out after ${timeoutSec}s: the Python process was killed. Make the script faster or smaller." }
             val j = resultJson ?: run { kill(); return "The Python process stopped unexpectedly." }
             val o = JSONObject(j)
