@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python")
 }
 
 android {
@@ -11,8 +12,9 @@ android {
         applicationId = "com.instinct.assistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 630
-        versionName = "0.6.3-r2d"
+        versionCode = 700
+        versionName = "0.7.0-r3-python"
+        ndk { abiFilters += listOf("armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -26,6 +28,13 @@ android {
     }
 
     testOptions { unitTests.isReturnDefaultValues = true }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        buildPython("python3")
+    }
 }
 
 dependencies {

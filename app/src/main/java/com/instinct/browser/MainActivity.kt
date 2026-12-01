@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private var runThread: Thread? = null
     private var runner: AgentRunner? = null
     private var chromeTask = false
+    private val python by lazy { PythonRunner(this) }
     private val schedules by lazy { ScheduleStore(prefs.getString("schedules", "") ?: "") { prefs.edit().putString("schedules", it).apply() } }
 
     /** Sets one alarm for the next scheduled task (and keeps the process alive while any are pending). */
@@ -631,6 +632,7 @@ class MainActivity : Activity() {
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
+        registry.register(python.tool())
         ScheduleTools.register(registry, schedules, { armSchedules() }) { currentSession }
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking(it) }))
         registerMcp(registry, "الشات")
@@ -695,6 +697,7 @@ class MainActivity : Activity() {
         }
         FileTools.register(registry, workspace, if (job.mode == "browser") ({ browser }) else null)
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking("وكيل #${job.id}: " + it) }))
+        registry.register(python.tool())
         registerMcp(registry, "وكيل #${job.id}")
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)

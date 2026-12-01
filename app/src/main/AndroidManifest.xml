@@ -11,6 +11,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
+        <service android:name=".PythonService" android:process=":py" android:exported="false" />
         <receiver android:name=".ScheduleReceiver" android:exported="false" />
         <service android:name=".AgentService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".ChromeAccessibilityService" android:exported="false"

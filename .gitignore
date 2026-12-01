@@ -10,3 +10,4 @@ captures/
 .env
 *.pem
 secrets.properties
+.kotlin/
