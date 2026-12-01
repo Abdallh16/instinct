@@ -35,7 +35,7 @@ class AgentService : Service() {
             .addAction(Notification.Action.Builder(null, "إيقاف", stop).build())
             .setOngoing(true).build()
         startForeground(1, n)
-        if (wake == null) {
+        if (wake == null && !intent?.getBooleanExtra("idle", false).let { it == true }) {
             wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aidopamine:agent").apply { acquire(30 * 60 * 1000L) }
         }
         return START_NOT_STICKY
@@ -54,8 +54,8 @@ class AgentService : Service() {
         /** Set by MainActivity: the notification Stop button runs the same stop as the in-app button. */
         @Volatile var stopHook: (() -> Unit)? = null
 
-        fun start(ctx: Context, text: String) {
-            ctx.startForegroundService(Intent(ctx, AgentService::class.java).putExtra("text", text))
+        fun start(ctx: Context, text: String, idle: Boolean = false) {
+            ctx.startForegroundService(Intent(ctx, AgentService::class.java).putExtra("text", text).putExtra("idle", idle))
         }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, AgentService::class.java)) }
     }

@@ -34,11 +34,38 @@ private class ObserverFrame(ctx: android.content.Context) : android.widget.Frame
 private data class ChatMessage(val role: String, val content: String)
 
 class MainActivity : Activity() {
+    companion object { @Volatile var instance: MainActivity? = null }
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var runToken = 0
     private var runThread: Thread? = null
     private var runner: AgentRunner? = null
     private var chromeTask = false
+    private val schedules by lazy { ScheduleStore(prefs.getString("schedules", "") ?: "") { prefs.edit().putString("schedules", it).apply() } }
+
+    /** Sets one alarm for the next scheduled task (and keeps the process alive while any are pending). */
+    private fun armSchedules() {
+        val am = getSystemService(android.app.AlarmManager::class.java)
+        val pi = android.app.PendingIntent.getBroadcast(this, 3, android.content.Intent(this, ScheduleReceiver::class.java), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        am.cancel(pi)
+        val next = schedules.all().firstOrNull()
+        if (next != null) { am.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, maxOf(next.atMs, System.currentTimeMillis() + 2000), pi); if (!busy && manager.active().isEmpty()) try { AgentService.start(this, "مهام مجدولة منتظرة", idle = true) } catch (_: Exception) { } }
+        else maybeStopService()
+    }
+
+    /** Starts every scheduled task whose time has come. */
+    fun runDue() {
+        val due = schedules.due(System.currentTimeMillis())
+        for (d in due) {
+            schedules.remove(d.id)
+            val sid = if (sessions.containsKey(d.session)) d.session else currentSession
+            val keep = currentSession; currentSession = sid
+            val msg = spawnAgent("⏰ " + d.title, d.mode, d.task, 15)
+            currentSession = keep
+            sessions[sid]?.add(ChatMessage("assistant", "⏰ بدأت المهمة المجدولة \"${d.title}\": $msg")); saveSessions()
+        }
+        armSchedules()
+        if (screen == "chat") showScreen("chat")
+    }
     private val workspace by lazy { Workspace(java.io.File(filesDir, "workspace")) }
     private val credProvider = object : CredentialProvider {
         override fun names(): List<String> = (prefs.getString("cred_names", "") ?: "").split(",").filter { it.isNotBlank() }
@@ -131,7 +158,11 @@ class MainActivity : Activity() {
         AgentService.stopHook = { runOnUiThread { manager.stopAll(); stopRun("تم إيقاف المهمة.") } }
         showScreen("chat")
         ticker.postDelayed({ uiTick() }, 1000)
+        instance = this
+        runDue()
     }
+
+    override fun onResume() { super.onResume(); runDue() }
 
     private fun newController(view: WebView) = BrowserController(view, { crashedUrl -> recoverBrowserRenderer(crashedUrl) }) { popup, opened ->
         runOnUiThread {
@@ -493,7 +524,7 @@ class MainActivity : Activity() {
         }
 
     /** Stops the run right now: cancels the network call, wakes any dialog wait, frees the UI immediately. */
-    private fun maybeStopService() { if (!busy && manager.active().isEmpty()) try { AgentService.stop(this) } catch (_: Exception) { } }
+    private fun maybeStopService() { if (!busy && manager.active().isEmpty()) try { if (schedules.all().isNotEmpty()) AgentService.start(this, "مهام مجدولة منتظرة", idle = true) else AgentService.stop(this) } catch (_: Exception) { } }
 
     private fun stopRun(message: String) {
         if (!busy) return
@@ -600,6 +631,7 @@ class MainActivity : Activity() {
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
+        ScheduleTools.register(registry, schedules, { armSchedules() }) { currentSession }
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking(it) }))
         registerMcp(registry, "الشات")
         ManagerTools.register(registry, manager) { title, mode, task, maxSteps -> spawnAgent(title, mode, task, maxSteps) }
@@ -1066,6 +1098,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         manager.stopAll()
         worker.shutdownNow()
         browserView.destroy()
