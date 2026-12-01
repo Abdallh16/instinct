@@ -40,6 +40,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: LinearLayout
     private lateinit var browserView: WebView
+    private lateinit var browserHost: android.widget.FrameLayout
     private lateinit var browser: BrowserController
     private lateinit var endpointInput: EditText
     private lateinit var modelInput: AutoCompleteTextView
@@ -68,32 +69,43 @@ class MainActivity : Activity() {
         loadSessions()
         if (sessions.isEmpty()) sessions["chat-1"] = mutableListOf()
         currentSession = sessions.keys.last()
+        browserHost = android.widget.FrameLayout(this)
         browserView = WebView(this)
-        browser = BrowserController(browserView)
+        browserHost.addView(browserView, ViewGroup.LayoutParams(-1, -1))
+        browser = newController(browserView)
         showScreen("chat")
     }
 
-    private fun createBrowserView() {
-        val view = WebView(this)
-        browserView = view
-        browser = BrowserController(view) { crashedUrl -> recoverBrowserRenderer(crashedUrl) }
+    private fun newController(view: WebView) = BrowserController(view, { crashedUrl -> recoverBrowserRenderer(crashedUrl) }) { popup, opened ->
+        runOnUiThread {
+            if (opened) {
+                popup.setBackgroundColor(Color.WHITE)
+                browserHost.addView(popup, ViewGroup.LayoutParams(-1, -1))
+            } else {
+                browserHost.removeView(popup)
+            }
+        }
     }
 
     private fun recoverBrowserRenderer(url: String) {
         runOnUiThread {
             val old = browserView
-            val parent = old.parent as? ViewGroup
-            val params = old.layoutParams
-            parent?.removeView(old)
+            browserHost.removeView(old)
             try { old.destroy() } catch (_: Exception) { }
             val fresh = WebView(this)
             browserView = fresh
-            browser = BrowserController(fresh) { nextUrl -> recoverBrowserRenderer(nextUrl) }
             fresh.setBackgroundColor(Color.WHITE)
-            if (parent != null) parent.addView(fresh, params)
+            browserHost.addView(fresh, 0, ViewGroup.LayoutParams(-1, -1))
+            browser = newController(fresh)
             if (::addressInput.isInitialized) addressInput.setText(url)
             Toast.makeText(this, "محرك المتصفح اتعطل وتمت إعادة تشغيله. جرّب إعادة تحميل الصفحة.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun attachBrowserHost(lp: LinearLayout.LayoutParams) {
+        (browserHost.parent as? ViewGroup)?.removeView(browserHost)
+        browserView.setBackgroundColor(Color.WHITE)
+        root.addView(browserHost, lp)
     }
 
     private fun loadSessions() {
@@ -174,6 +186,9 @@ class MainActivity : Activity() {
         chatScroll.addView(messagesColumn)
         root.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         renderMessages()
+        if (busy) {
+            attachBrowserHost(LinearLayout.LayoutParams(-1, dp(300)).apply { topMargin = dp(6); bottomMargin = dp(6) })
+        }
 
         val composerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -326,7 +341,7 @@ class MainActivity : Activity() {
         saveSessions()
         composer.setText("")
         busy = true
-        renderMessages()
+        showScreen("chat")
         statusLabel.text = "AI Dopamine بيشتغل..."
         sendButton.text = "■"
         val endpoint = prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1"
@@ -356,9 +371,7 @@ class MainActivity : Activity() {
                 busy = false
                 saveSessions()
                 if (screen == "chat") {
-                    statusLabel.text = "متصل وجاهز"
-                    sendButton.text = "↑"
-                    renderMessages()
+                    showScreen("chat")
                 }
             }
         }
@@ -474,10 +487,7 @@ class MainActivity : Activity() {
         top.addView(controls)
         root.addView(top)
 
-        val browserParent = browserView.parent as? ViewGroup
-        browserParent?.removeView(browserView)
-        browserView.setBackgroundColor(Color.WHITE)
-        root.addView(browserView, LinearLayout.LayoutParams(-1, 0, 1f))
+        attachBrowserHost(LinearLayout.LayoutParams(-1, 0, 1f))
         if (browserView.url.isNullOrBlank()) browser.navigate("https://example.com")
     }
 
@@ -628,7 +638,10 @@ class MainActivity : Activity() {
             val item = text(label, 10f, if (screen == id) accent else muted, screen == id).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(4), 0, dp(4))
-                setOnClickListener { if (screen != id) showScreen(id) }
+                setOnClickListener {
+                    if (busy && id != "chat" && id != "tools") Toast.makeText(this@MainActivity, "المهمة شغالة. اضغط ■ للإيقاف الأول.", Toast.LENGTH_SHORT).show()
+                    else if (screen != id) showScreen(id)
+                }
             }
             bar.addView(item, LinearLayout.LayoutParams(0, dp(48), 1f))
         }

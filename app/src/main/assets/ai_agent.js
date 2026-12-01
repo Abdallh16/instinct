@@ -1,0 +1,190 @@
+// AI Dopamine page agent. Injected at document start into EVERY frame (WebViewCompat.addDocumentStartJavaScript).
+// Frames talk to their parent with postMessage, so cross-origin iframes work. Results are polled by the app via window.__aiRes.
+(function () {
+  if (window.__aiLoaded) return;
+  window.__aiLoaded = true;
+  var refs = {}, nextId = 1, frames = [], pending = {}, gmap = {};
+  window.__aiRes = window.__aiRes || {};
+  var SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+
+  function visRect(el) {
+    var r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0 || cs.pointerEvents === 'none') return null;
+    if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return null;
+    return r;
+  }
+  function trim(s, n) { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '...' : s; }
+  function labelOf(el) {
+    var l = el.getAttribute('aria-label');
+    if (!l && el.labels && el.labels.length) l = el.labels[0].innerText;
+    if (!l) { var lb = el.getAttribute('aria-labelledby'); if (lb) { var n = document.getElementById(lb.split(' ')[0]); if (n) l = n.innerText; } }
+    if (!l && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) l = el.placeholder || el.name || el.id;
+    if (!l) l = el.innerText || el.value || el.title || el.alt || '';
+    if (!l) { var img = el.querySelector && el.querySelector('img[alt],svg title'); if (img) l = img.alt || img.textContent; }
+    if (!l && el.tagName === 'A') l = el.getAttribute('href');
+    return trim(l, 70);
+  }
+  function roleOf(el) {
+    var t = el.tagName, r = el.getAttribute('role');
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      var ty = (el.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (ty === 'submit' || ty === 'button' || ty === 'reset' || ty === 'image') return 'button';
+      return ty === 'password' ? 'password' : 'textbox';
+    }
+    if (el.isContentEditable) return 'textbox';
+    return r || 'clickable';
+  }
+  function localItems() {
+    refs = {}; nextId = 1;
+    var out = [], els = document.querySelectorAll(SEL), seen = [];
+    for (var i = 0; i < els.length && out.length < 70; i++) {
+      var el = els[i];
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      var r = visRect(el); if (!r) continue;
+      var role = roleOf(el), label = labelOf(el);
+      if (role === 'clickable' && !label) continue;
+      var dup = false;
+      for (var k = 0; k < seen.length; k++) if (seen[k] !== el && seen[k].contains(el) && labelOf(seen[k]) === label) { dup = true; break; }
+      if (dup) continue;
+      seen.push(el);
+      var key = 'e' + (nextId++);
+      refs[key] = el;
+      var it = { key: key, role: role, label: label, rect: { x: r.left, y: r.top, w: r.width, h: r.height } };
+      if (role === 'textbox' || role === 'password' || role === 'select') it.value = role === 'password' ? (el.value ? '(filled)' : '') : trim(el.value || '', 60);
+      if (role === 'checkbox' || role === 'radio') it.checked = !!el.checked;
+      out.push(it);
+    }
+    return out;
+  }
+  function request(win, msg, ms) {
+    return new Promise(function (resolve) {
+      var id = Math.random().toString(36).slice(2);
+      pending[id] = function (d) { delete pending[id]; resolve(d); };
+      msg.__ai = 1; msg.id = id;
+      try { win.postMessage(msg, '*'); } catch (e) { delete pending[id]; resolve(null); return; }
+      setTimeout(function () { if (pending[id]) { delete pending[id]; resolve(null); } }, ms);
+    });
+  }
+  function snapshotLocal() {
+    var items = localItems();
+    frames = [];
+    var fels = document.querySelectorAll('iframe,frame'), jobs = [];
+    for (var i = 0; i < fels.length && frames.length < 8; i++) {
+      var f = fels[i], r = visRect(f); if (!r) continue;
+      var idx = frames.length; frames.push(f);
+      (function (idx, f) {
+        jobs.push(request(f.contentWindow, { t: 'snap' }, 900).then(function (res) {
+          if (!res || !res.items) return;
+          var r2 = f.getBoundingClientRect();
+          res.items.forEach(function (it) {
+            var x = it.rect.x + r2.left + f.clientLeft, y = it.rect.y + r2.top + f.clientTop;
+            if (x > innerWidth || y > innerHeight || x + it.rect.w < 0 || y + it.rect.h < 0) return;
+            it.rect.x = x; it.rect.y = y; it.key = 'c' + idx + ':' + it.key; it.frame = true;
+            items.push(it);
+          });
+        }));
+      })(idx, f);
+    }
+    return Promise.all(jobs).then(function () { return { items: items }; });
+  }
+  function center(el) {
+    var r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+  }
+  function setNative(el, v) {
+    var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    var d = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+  }
+  function actLocal(key, op, val) {
+    var el = refs[key];
+    if (!el || !el.isConnected) return { ok: false, err: 'stale' };
+    try {
+      if (op === 'locate') { el.scrollIntoView({ block: 'center', inline: 'center' }); return { ok: true, rect: center(el) }; }
+      if (op === 'jsclick') { el.scrollIntoView({ block: 'center' }); el.click(); return { ok: true }; }
+      if (op === 'focus') { el.focus(); return { ok: true }; }
+      if (op === 'settext') {
+        el.scrollIntoView({ block: 'center' }); el.focus();
+        if (el.isContentEditable) { el.textContent = val; }
+        else { setNative(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); setNative(el, val); }
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        var cur = el.isContentEditable ? el.textContent : el.value;
+        return { ok: true, matches: cur === val };
+      }
+      if (op === 'clear') { if (el.isContentEditable) el.textContent = ''; else setNative(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); return { ok: true }; }
+      if (op === 'select') {
+        if (el.tagName !== 'SELECT') return { ok: false, err: 'not a select' };
+        var v = (val || '').trim().toLowerCase(), opt = null;
+        for (var i = 0; i < el.options.length; i++) { var o = el.options[i]; if (o.value.toLowerCase() === v || o.text.trim().toLowerCase() === v) { opt = o; break; } }
+        if (!opt) for (var j = 0; j < el.options.length; j++) if (el.options[j].text.toLowerCase().indexOf(v) >= 0) { opt = el.options[j]; break; }
+        if (!opt) return { ok: false, err: 'option not found: ' + val + '. Options: ' + Array.prototype.map.call(el.options, function (x) { return x.text.trim(); }).slice(0, 25).join(' | ') };
+        el.value = opt.value; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true, chosen: opt.text.trim() };
+      }
+      if (op === 'getvalue') return { ok: true, value: el.isContentEditable ? el.textContent : el.value };
+      return { ok: false, err: 'unknown op' };
+    } catch (e) { return { ok: false, err: String(e) }; }
+  }
+  function act(key, op, val) {
+    var m = /^c(\d+):(.*)$/.exec(key);
+    if (!m) return Promise.resolve(actLocal(key, op, val));
+    var f = frames[+m[1]];
+    if (!f || !f.isConnected) return Promise.resolve({ ok: false, err: 'stale' });
+    try { f.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+    return request(f.contentWindow, { t: 'act', key: m[2], op: op, val: val }, 2500).then(function (res) {
+      if (!res) return { ok: false, err: 'frame did not answer' };
+      if (res.rect) { var r2 = f.getBoundingClientRect(); res.rect.x += r2.left + f.clientLeft; res.rect.y += r2.top + f.clientTop; }
+      return res;
+    });
+  }
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || d.__ai !== 1) return;
+    if (d.t === 'res') { var p = pending[d.id]; if (p) p(d.data); return; }
+    if (e.source !== window.parent || window.parent === window) return;
+    var reply = function (data) { try { window.parent.postMessage({ __ai: 1, t: 'res', id: d.id, data: data }, '*'); } catch (x) {} };
+    if (d.t === 'snap') snapshotLocal().then(reply);
+    else if (d.t === 'act') act(d.key, d.op, d.val).then(reply);
+  });
+
+  // Entry point used by the app (top frame only).
+  window.__ai = {
+    run: function (id, op, argsJson) {
+      var args = {}; try { args = JSON.parse(argsJson || '{}'); } catch (e) {}
+      var done = function (o) { window.__aiRes[id] = JSON.stringify(o); };
+      try {
+        if (op === 'snap') {
+          snapshotLocal().then(function (res) {
+            gmap = {};
+            var n = 1;
+            res.items.forEach(function (it) { it.n = n; gmap[n] = it.key; n++; });
+            var vv = window.visualViewport;
+            var doc = document.documentElement;
+            done({
+              ok: true, url: location.href, title: document.title, items: res.items,
+              scrollY: Math.round(window.scrollY), docH: Math.round(Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0)), vh: innerHeight,
+              vv: { w: vv ? vv.width : innerWidth, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 },
+              text: trim(document.body ? document.body.innerText : '', 3500)
+            });
+          });
+        } else if (op === 'act') {
+          var key = gmap[args.ref];
+          if (!key) { done({ ok: false, err: 'unknown ref ' + args.ref + ' (refs only exist for the latest snapshot)' }); return; }
+          act(key, args.op, args.val).then(function (r) {
+            var vv = window.visualViewport;
+            r.vv = { w: vv ? vv.width : innerWidth, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 };
+            done(r);
+          });
+        } else done({ ok: false, err: 'unknown op' });
+      } catch (e) { done({ ok: false, err: String(e) }); }
+    }
+  };
+})();
