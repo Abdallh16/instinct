@@ -49,6 +49,13 @@ class MainActivity : Activity() {
             return Credential(name, secret, prefs.getString("cred_scheme_$name", "Bearer") ?: "Bearer", prefs.getString("cred_host_$name", "") ?: "")
         }
     }
+    private fun mcpServers(): List<Triple<String, String, String>> =
+        (prefs.getString("mcp_names", "") ?: "").split(",").filter { it.isNotBlank() }.mapNotNull { n ->
+            val u = prefs.getString("mcp_url_$n", "") ?: ""
+            if (u.isBlank()) null else Triple(n, u, try { secrets.load("mcp_$n") } catch (_: Exception) { "" })
+        }
+    private fun registerMcp(registry: ToolRegistry, who: String): String =
+        try { McpTools.register(registry, mcpServers()) { confirmBlocking("$who: $it") } } catch (_: Exception) { "" }
     private fun confirmBlocking(text: String): Boolean = askHumanBlocking("طلب بيغيّر حاجة بره:\n$text\nتوافق؟", true)?.startsWith("yes") == true
     private val manager = AgentManager(maxConcurrent = 3, maxBrowser = 1)
     private val lease = BrowserLease()
@@ -594,6 +601,7 @@ class MainActivity : Activity() {
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking(it) }))
+        registerMcp(registry, "الشات")
         ManagerTools.register(registry, manager) { title, mode, task, maxSteps -> spawnAgent(title, mode, task, maxSteps) }
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
@@ -618,7 +626,7 @@ class MainActivity : Activity() {
         return registry
     }
 
-    private val ORCHESTRATOR_NOTE = "ORCHESTRATOR ROLE: you are the chat the user talks to, and you manage sub-agents. Do quick tasks yourself. When there are 2 or more independent tasks, or a long task, start sub-agents with spawn_agent (at most 3 at once, 1 with the browser), each with a complete self-contained task, then tell the user what you started and STOP: results arrive in the chat by themselves. Do not poll them in a loop. Use list_agents/check_agent only when the user asks, message_agent to give a running agent new instructions, stop_agent to stop one. The user talks only to you."
+    private val ORCHESTRATOR_NOTE = "ORCHESTRATOR ROLE: you are the chat the user talks to, and you manage sub-agents. Do quick tasks yourself. When there are 2 or more independent tasks, or a long task, start sub-agents with spawn_agent (at most 3 at once, 1 with the browser), each with a complete self-contained task, then tell the user what you started and STOP: results arrive in the chat by themselves. Do not poll them in a loop. Use list_agents/check_agent only when the user asks, message_agent to give a running agent new instructions, stop_agent to stop one. The user talks only to you. TOOL CHOICE: when an mcp_* tool (a configured MCP server) covers the task, prefer it over the browser: it is faster and more precise. Use web_request for HTTP APIs with a saved credential. Use the browser only for things that have no API/MCP. Save work products in the app folder with file_write."
 
     private fun spawnAgent(title: String, mode: String, task: String, maxSteps: Int): String {
         if (task.isBlank()) return "Error: task is required."
@@ -655,6 +663,7 @@ class MainActivity : Activity() {
         }
         FileTools.register(registry, workspace, if (job.mode == "browser") ({ browser }) else null)
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking("وكيل #${job.id}: " + it) }))
+        registerMcp(registry, "وكيل #${job.id}")
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
         registry.register(AgentTools.wait())
@@ -866,6 +875,41 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         form.addView(cr)
         form.addView(credList, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        form.addView(text("خوادم MCP (خدمات جاهزة بأدوات)", 13f, muted, true))
+        form.addView(text("خوادم عن بُعد فقط (HTTPS). التوكن بيتحفظ مشفّر. الوكيل بيفضّل أدوات MCP على المتصفح، وأي أداة بتغيّر حاجة بتطلب موافقتك.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(4)) })
+        val mcpName = settingField("اسم الخادم مثلا notion", "")
+        val mcpUrl = settingField("رابط الخادم https://...", "")
+        val mcpToken = settingField("التوكن (اختياري)", "").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val mcpList = text("", 11f, muted, false)
+        fun mcpNames() = (prefs.getString("mcp_names", "") ?: "").split(",").filter { it.isNotBlank() }
+        fun refreshMcp() { mcpList.text = "المحفوظ: " + mcpNames().joinToString("، ").ifBlank { "لا شيء" } }
+        refreshMcp()
+        form.addView(mcpName); form.addView(mcpUrl); form.addView(mcpToken)
+        val mr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        mr.addView(pillButton("حفظ الخادم") {
+            val n = mcpName.text.toString().trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+            val u = mcpUrl.text.toString().trim()
+            val err = HttpPolicy.checkUrl(u)
+            if (n.isEmpty() || err != null) { Toast.makeText(this, err ?: "الاسم مطلوب", Toast.LENGTH_LONG).show(); return@pillButton }
+            secrets.save("mcp_$n", mcpToken.text.toString().trim())
+            prefs.edit().putString("mcp_url_$n", u).putString("mcp_names", (mcpNames() + n).distinct().joinToString(",")).apply()
+            mcpToken.setText(""); refreshMcp(); Toast.makeText(this, "اتحفظ", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        mr.addView(pillButton("اختبار") {
+            val n = mcpName.text.toString().trim().lowercase()
+            val srv = mcpServers().firstOrNull { it.first == n }
+            if (srv == null) { Toast.makeText(this, "احفظ الخادم الأول", Toast.LENGTH_SHORT).show(); return@pillButton }
+            worker.execute {
+                val msg = try { "اتصل: ${McpClient(srv.second, srv.third).listTools().size} أداة" } catch (e: Exception) { "فشل: ${e.message?.take(100)}" }
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        mr.addView(pillButton("حذف") {
+            val n = mcpName.text.toString().trim().lowercase()
+            if (n in mcpNames()) { secrets.save("mcp_$n", ""); prefs.edit().remove("mcp_url_$n").putString("mcp_names", (mcpNames() - n).joinToString(",")).apply(); refreshMcp() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        form.addView(mr)
+        form.addView(mcpList, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         form.addView(text("مفتاح API", 13f, muted, true))
         keyInput = settingField("API key", apiKey).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
