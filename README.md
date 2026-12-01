@@ -1,4 +1,4 @@
-# Instinct
+# AI Dopamine (repo: instinct)
 
 A personal AI assistant Android app that can use a web browser by itself. Built for a Samsung Galaxy J6 (ARMv7, Android 10, 2-4 GB RAM, no PC). Status: build in progress. See Build log at the end.
 
@@ -71,3 +71,4 @@ Each step gets its own CI build and APK; nothing is released before it is checke
 ## Build log
 
 - Step 1: WebView base imported from render 1c414f7, applicationId com.instinct.assistant (installs beside older builds), CI with unit tests, ABI check and emulator smoke at 720x1480 (Android 10).
+- Step 2: tool registry (Tool interface, schemas, plan/terminate/ask_human/wait tools), configurable step budget (default 25, was fixed 10), stuck detection (nudge then stop), Stop button, confirm-before-irreversible-actions in the system prompt, app renamed AI Dopamine.

@@ -4,15 +4,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AgentLoopPolicyTest {
-    @Test fun capsToolRoundsAtTen() {
-        assertEquals(10, AgentLoopPolicy.allowedRounds(99))
+    @Test fun stepBudgetIsConfigurableNotTen() {
+        assertEquals(25, AgentLoopPolicy.parseBudget(null))
+        assertEquals(40, AgentLoopPolicy.parseBudget("40"))
+        assertEquals(100, AgentLoopPolicy.allowedRounds(999))
+        assertEquals(1, AgentLoopPolicy.allowedRounds(0))
+        assertEquals(25, AgentLoopPolicy.parseBudget("abc"))
     }
 
-    @Test fun rejectsUnknownTools() {
-        assertEquals(false, AgentLoopPolicy.isKnownTool("browser.execute_shell"))
-        assertEquals(true, AgentLoopPolicy.isKnownTool("browser_read_page"))
-        assertEquals(true, AgentLoopPolicy.isKnownTool("browser_click"))
-        assertEquals(true, AgentLoopPolicy.isKnownTool("browser_type"))
-        assertEquals(true, AgentLoopPolicy.isKnownTool("browser_inspect"))
+    @Test fun stuckDetectorNudgesThenStops() {
+        val d = StuckDetector(3)
+        assertEquals(StuckDetector.Verdict.OK, d.record("click", "{a}", "r"))
+        assertEquals(StuckDetector.Verdict.OK, d.record("click", "{a}", "r"))
+        assertEquals(StuckDetector.Verdict.NUDGE, d.record("click", "{a}", "r"))
+        d.record("click", "{a}", "r"); d.record("click", "{a}", "r")
+        assertEquals(StuckDetector.Verdict.STOP, d.record("click", "{a}", "r"))
+    }
+
+    @Test fun differentResultsAreNotStuck() {
+        val d = StuckDetector(3)
+        repeat(10) { assertEquals(StuckDetector.Verdict.OK, d.record("scroll", "{}", "page $it")) }
     }
 }

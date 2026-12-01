@@ -58,6 +58,7 @@ jobs:
         with:
           api-level: 29
           arch: x86_64
+          profile: pixel_4
           target: default
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
