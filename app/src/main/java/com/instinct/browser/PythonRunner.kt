@@ -39,8 +39,8 @@ class PythonRunner(context: Context) {
         val connected = CountDownLatch(1)
         helloLatch = CountDownLatch(1)
         val c = object : ServiceConnection {
-            override fun onServiceConnected(n: ComponentName, b: IBinder) { service = Messenger(b); connected.countDown() }
-            override fun onServiceDisconnected(n: ComponentName) { service = null; pending?.countDown() }
+            override fun onServiceConnected(n: ComponentName, b: IBinder) { if (conn === this) { service = Messenger(b); connected.countDown() } }
+            override fun onServiceDisconnected(n: ComponentName) { if (conn === this) { service = null; pending?.countDown() } }
         }
         conn = c
         if (!ctx.bindService(Intent(ctx, PythonService::class.java), c, Context.BIND_AUTO_CREATE)) return false
