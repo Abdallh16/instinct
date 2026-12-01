@@ -17,4 +17,16 @@ object BrowserUrlPolicy {
             null
         }
     }
+
+    const val HOME = "https://www.google.com/"
+
+    /** Address-bar rule: a URL opens as a URL, anything else becomes a Google search. */
+    fun resolve(raw: String): String? {
+        val value = raw.trim()
+        if (value.isEmpty()) return null
+        val looksLikeUrl = value.contains("://") ||
+            (!value.contains(' ') && (value.contains('.') || value.startsWith("localhost")))
+        return if (looksLikeUrl) normalize(value)
+        else "https://www.google.com/search?q=" + java.net.URLEncoder.encode(value, "UTF-8")
+    }
 }

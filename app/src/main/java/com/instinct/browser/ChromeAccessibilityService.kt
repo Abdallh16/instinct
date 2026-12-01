@@ -16,15 +16,18 @@ import java.util.concurrent.TimeUnit
  */
 class ChromeAccessibilityService : AccessibilityService() {
     private val engine = ChromeEngine()
+    /** True only after chrome_open in this task: other tools refuse to act on a tab the user opened. */
+    @Volatile var ownTab = false
 
     override fun onServiceConnected() { instance = this }
+    fun resetTask() { ownTab = false }
     override fun onUnbind(intent: Intent?): Boolean { if (instance === this) instance = null; return super.onUnbind(intent) }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
     private fun chromeRoot() = rootInActiveWindow?.takeIf { (it.packageName?.toString() ?: "").let { p -> p.startsWith("com.android.chrome") || p.startsWith("com.chrome.") } }
 
-    fun snapshot(): String = engine.snapshot(chromeRoot()).let { if (chromeRoot() == null) "Chrome is not in front. Use chrome_open first." else it }
+    fun snapshot(): String = if (!ownTab) "Call chrome_open first (own tab only)." else engine.snapshot(chromeRoot()).let { if (chromeRoot() == null) "Chrome is not in front. Use chrome_open first." else it }
 
     fun click(ref: Int): String {
         guard()?.let { return it }
@@ -58,14 +61,18 @@ class ChromeAccessibilityService : AccessibilityService() {
     fun open(url: String): String {
         val safe = BrowserUrlPolicy.normalize(url) ?: return "URL rejected: only http and https."
         return try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)).setPackage("com.android.chrome").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            // Always a NEW tab, so the user's open tabs are never reused.
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)).setPackage("com.android.chrome")
+                .putExtra("com.android.browser.application_id", "com.instinct.assistant.agent." + System.currentTimeMillis())
+                .putExtra("create_new_tab", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            ownTab = true
             Thread.sleep(2500); "Opened in Chrome: $safe\n" + snapshot()
         } catch (e: Exception) { "Could not open Chrome (${e.javaClass.simpleName}). Is Chrome installed?" }
     }
 
     fun returnToApp() { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) }
 
-    private fun guard(): String? = if (AgentService.stopRequested) "The user pressed Stop." else if (chromeRoot() == null) "Chrome is not in front. Use chrome_open first." else null
+    private fun guard(): String? = if (!ownTab) "Call chrome_open first. I only work in my own new tab, never in the user's open tabs." else if (AgentService.stopRequested) "The user pressed Stop." else if (chromeRoot() == null) "Chrome is not in front. Use chrome_open first." else null
     private fun settle() { Thread.sleep(900) }
     private fun tap(b: Rect): Boolean = swipe(b.centerX(), b.centerY(), b.centerX(), b.centerY(), 60)
 

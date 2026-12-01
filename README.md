@@ -75,3 +75,10 @@ Each step gets its own CI build and APK; nothing is released before it is checke
 - Step 3: WebView fixes. Popups (onCreateWindow, popup layer, close via window.close or tool), JS alert/confirm/prompt, HTTP auth, file chooser and permission requests handled and reported to the agent; page agent script injected into all frames at document start (cross-origin iframes through postMessage); numbered element refs with a fresh snapshot after every action; real MotionEvent taps and KeyEvents instead of script clicks; live browser panel in chat while a task runs. Instrumented emulator tests with local pages (popup login, cross-origin iframe, trusted-click-only button, select, alert).
 - Step 4: screenshot tool (WebView drawn to a bitmap, JPEG ~720 px wide, sent to a vision model; Settings toggle), ask_human_login (browser goes full screen, user logs in by hand, taps Done, agent continues in the same session; the WebView user agent no longer says wv), new launcher icon (adaptive, monochrome layer, PNG fallbacks mdpi to xxxhdpi, round and square).
 - Step 5: SQLite memory (facts, runs, steps) with remember/recall/forget tools and a profile summary in the system prompt (secrets refused); API key stored AES-GCM encrypted with an Android Keystore key (clear-key button); provider presets (NVIDIA NIM, OpenAI, OpenRouter, Groq); foreground service with Stop action and wake lock while a task runs.
+
+### Fix round 1 (real-device feedback)
+- Stop cancels the in-flight HTTP call, interrupts the run thread and frees the UI immediately; notification Stop does the same.
+- Elapsed-seconds ticker while waiting for the model; max_tokens 2048.
+- Agent browsing lives in its own look-only background view; the Tools tab is the user's separate browser (Google home, address bar searches Google).
+- Chrome mode is per task (chip in the composer, off by default), always opens its own new tab, and refuses other chrome_* tools until then.
+- Login takeover only after the user agrees in a dialog.

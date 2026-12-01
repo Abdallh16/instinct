@@ -25,10 +25,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
+/** Frame that can swallow touches so a view is look-only (the agent's browser). Direct dispatch by the agent still works. */
+private class ObserverFrame(ctx: android.content.Context) : android.widget.FrameLayout(ctx) {
+    @Volatile var observerOnly = true
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent?) = observerOnly || super.onInterceptTouchEvent(ev)
+}
+
 private data class ChatMessage(val role: String, val content: String)
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var runToken = 0
+    private var runThread: Thread? = null
+    private var runner: AgentRunner? = null
+    private var chromeTask = false
+    private var thinkingSince = 0L
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private lateinit var userView: WebView
+    private lateinit var userHost: android.widget.FrameLayout
+    private lateinit var userBrowser: BrowserController
     private val prefs by lazy { getSharedPreferences("instinct", MODE_PRIVATE) }
     private val secrets by lazy { SecretStore(prefs) }
     private val memory by lazy { MemoryStore(this) }
@@ -42,7 +57,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: LinearLayout
     private lateinit var browserView: WebView
-    private lateinit var browserHost: android.widget.FrameLayout
+    private lateinit var browserHost: ObserverFrame
     private lateinit var browser: BrowserController
     private lateinit var endpointInput: EditText
     private lateinit var modelInput: AutoCompleteTextView
@@ -72,10 +87,18 @@ class MainActivity : Activity() {
         loadSessions()
         if (sessions.isEmpty()) sessions["chat-1"] = mutableListOf()
         currentSession = sessions.keys.last()
-        browserHost = android.widget.FrameLayout(this)
+        // The agent's browser (background, look-only) and the user's own browser are separate WebViews.
+        browserHost = ObserverFrame(this)
         browserView = WebView(this)
         browserHost.addView(browserView, ViewGroup.LayoutParams(-1, -1))
         browser = newController(browserView)
+        userHost = android.widget.FrameLayout(this)
+        userView = WebView(this)
+        userHost.addView(userView, ViewGroup.LayoutParams(-1, -1))
+        userBrowser = BrowserController(userView, null) { popup, opened ->
+            runOnUiThread { if (opened) { popup.setBackgroundColor(Color.WHITE); userHost.addView(popup, ViewGroup.LayoutParams(-1, -1)) } else userHost.removeView(popup) }
+        }
+        AgentService.stopHook = { runOnUiThread { stopRun("تم إيقاف المهمة.") } }
         showScreen("chat")
     }
 
@@ -105,10 +128,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun attachBrowserHost(lp: LinearLayout.LayoutParams) {
+    private fun attachBrowserHost(lp: LinearLayout.LayoutParams, observer: Boolean = true) {
         (browserHost.parent as? ViewGroup)?.removeView(browserHost)
+        browserHost.observerOnly = observer
         browserView.setBackgroundColor(Color.WHITE)
+        if (observer) {
+            root.addView(text("🤖 متصفح الوكيل (للمشاهدة فقط، شغله في الخلفية ومنفصل عن تابز بتاعتك)", 11f, accent, true).apply { setPadding(0, dp(4), 0, dp(2)) })
+        }
         root.addView(browserHost, lp)
+    }
+
+    private fun attachUserHost(lp: LinearLayout.LayoutParams) {
+        (userHost.parent as? ViewGroup)?.removeView(userHost)
+        userView.setBackgroundColor(Color.WHITE)
+        root.addView(userHost, lp)
     }
 
     private fun loadSessions() {
@@ -220,6 +253,19 @@ class MainActivity : Activity() {
             setOnClickListener { showScreen("tools") }
         }
         actions.addView(tool, LinearLayout.LayoutParams(0, -2, 1f))
+        if (prefs.getBoolean("chrome_mode", false)) {
+            val chip = text(if (chromeTask) "Chrome لهذه المهمة ✓" else "Chrome: لا", 11f, if (chromeTask) accent else muted, true).apply {
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener {
+                    if (busy) return@setOnClickListener
+                    if (ChromeAccessibilityService.instance == null) {
+                        Toast.makeText(this@MainActivity, "فعّل خدمة AI Dopamine من إعدادات إمكانية الوصول الأول", Toast.LENGTH_LONG).show()
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    } else { chromeTask = !chromeTask; text = if (chromeTask) "Chrome لهذه المهمة ✓" else "Chrome: لا"; setTextColor(if (chromeTask) accent else muted) }
+                }
+            }
+            actions.addView(chip, LinearLayout.LayoutParams(-2, -2))
+        }
         sendButton = text(if (busy) "■" else "↑", 22f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             background = rounded(accent, 16)
@@ -328,8 +374,41 @@ class MainActivity : Activity() {
             layoutParams = lp
         }
 
+    /** Stops the run right now: cancels the network call, wakes any dialog wait, frees the UI immediately. */
+    private fun stopRun(message: String) {
+        if (!busy) return
+        runToken++
+        stopRequested = true
+        AgentService.stopRequested = true
+        try { runner?.cancel() } catch (_: Exception) { }
+        humanLatch?.countDown(); takeoverLatch?.countDown()
+        try { runThread?.interrupt() } catch (_: Exception) { }
+        try { AgentService.stop(this) } catch (_: Exception) { }
+        ticker.removeCallbacksAndMessages(null)
+        chromeTask = false
+        ChromeAccessibilityService.instance?.resetTask()
+        val current = sessions[currentSession]
+        if (current != null && current.isNotEmpty() && current.last().content == "جاري التفكير...") { current.removeAt(current.lastIndex); current.add(ChatMessage("assistant", message)) }
+        busy = false
+        saveSessions()
+        showScreen(if (screen == "takeover") "chat" else screen)
+    }
+
+    private fun startTicker(token: Int) {
+        ticker.removeCallbacksAndMessages(null)
+        val tick = object : Runnable {
+            override fun run() {
+                if (token != runToken || !busy) return
+                val secs = (android.os.SystemClock.uptimeMillis() - thinkingSince) / 1000
+                if (screen == "chat" && ::statusLabel.isInitialized) statusLabel.text = (if (lastStatus.isBlank()) "بيفكر" else lastStatus) + " • ${secs}ث"
+                ticker.postDelayed(this, 1000)
+            }
+        }
+        ticker.post(tick)
+    }
+
     private fun sendMessage() {
-        if (busy) { stopRequested = true; humanLatch?.countDown(); takeoverLatch?.countDown(); Toast.makeText(this, "جاري الإيقاف...", Toast.LENGTH_SHORT).show(); return }
+        if (busy) { stopRun("تم إيقاف المهمة."); return }
         val prompt = composer.text.toString().trim()
         if (prompt.isBlank()) return
         if (apiKey.isBlank()) {
@@ -346,19 +425,25 @@ class MainActivity : Activity() {
         composer.setText("")
         busy = true
         showScreen("chat")
-        statusLabel.text = "AI Dopamine بيشتغل..."
+        lastStatus = ""
+        statusLabel.text = "AI Dopamine بيفكر..."
         sendButton.text = "■"
         val endpoint = prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1"
         val model = prefs.getString("model", "nvidia/nemotron-3.5-super-vl-120b-a12b") ?: "nvidia/nemotron-3.5-super-vl-120b-a12b"
         val conversation = history.dropLast(1).map { it.role to it.content }
         val maxSteps = AgentLoopPolicy.parseBudget(prefs.getString("max_steps", null))
         stopRequested = false
+        val token = ++runToken
+        thinkingSince = android.os.SystemClock.uptimeMillis()
+        startTicker(token)
         try { AgentService.start(this, prompt.take(60)) } catch (_: Exception) { }
         val runId = try { memory.startRun(sessionId, prompt) } catch (_: Exception) { -1L }
         val profile = try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }
-        worker.execute {
+        val useChrome = chromeTask
+        val thisRunner = AgentRunner(); runner = thisRunner
+        runThread = Thread {
             val result = try {
-                val registry = buildRegistry()
+                val registry = buildRegistry(useChrome, token)
                 val listener = object : AgentListener {
                     var cur = 0; var curTool = ""; var curArgs = ""
                     override fun onToolResult(tool: String, result: String) {
@@ -367,28 +452,32 @@ class MainActivity : Activity() {
                     override fun onStep(step: Int, maxSteps: Int, tool: String, args: String) {
                         cur = step; curTool = tool; curArgs = args
                         lastStatus = "خطوة $step/$maxSteps: $tool"
-                        runOnUiThread { if (screen == "chat" && ::statusLabel.isInitialized) statusLabel.text = lastStatus }
+                        thinkingSince = android.os.SystemClock.uptimeMillis()
                     }
                 }
-                AgentRunner().runConversation(AgentConfig(endpoint, model, apiKey, maxSteps, profile), conversation, registry, listener) { stopRequested || AgentService.stopRequested }
+                thisRunner.runConversation(AgentConfig(endpoint, model, apiKey, maxSteps, profile), conversation, registry, listener) { token != runToken }
             } catch (e: Exception) {
-                "حصلت مشكلة:\n" + describeProviderError(e)
+                if (token != runToken) "تم إيقاف المهمة." else "حصلت مشكلة:\n" + describeProviderError(e)
             }
-            try { if (runId > 0) memory.finishRun(runId, result) } catch (_: Exception) { }
-            try { AgentService.stop(this) } catch (_: Exception) { }
-            runOnUiThread {
-                val current = sessions[sessionId]
-                if (current != null && current.isNotEmpty()) {
-                    if (current.last().content == "جاري التفكير...") current.removeAt(current.lastIndex)
-                    current.add(ChatMessage("assistant", result))
-                }
-                busy = false
-                saveSessions()
-                if (screen == "chat") {
-                    showScreen("chat")
+            if (token == runToken) {
+                try { if (runId > 0) memory.finishRun(runId, result) } catch (_: Exception) { }
+                try { AgentService.stop(this) } catch (_: Exception) { }
+                runOnUiThread {
+                    if (token != runToken) return@runOnUiThread
+                    val current = sessions[sessionId]
+                    if (current != null && current.isNotEmpty()) {
+                        if (current.last().content == "جاري التفكير...") current.removeAt(current.lastIndex)
+                        current.add(ChatMessage("assistant", result))
+                    }
+                    busy = false
+                    chromeTask = false
+                    ticker.removeCallbacksAndMessages(null)
+                    ChromeAccessibilityService.instance?.resetTask()
+                    saveSessions()
+                    if (screen == "chat") showScreen("chat")
                 }
             }
-        }
+        }.also { it.isDaemon = true; it.start() }
     }
 
     private var humanLatch: java.util.concurrent.CountDownLatch? = null
@@ -396,23 +485,26 @@ class MainActivity : Activity() {
     private var takeoverWhy = ""
     @Volatile private var takeoverOk = false
 
-    private fun buildRegistry(): ToolRegistry {
+    private fun buildRegistry(useChrome: Boolean, token: Int): ToolRegistry {
         val registry = ToolRegistry()
         val vision = prefs.getBoolean("vision", true)
         BrowserTools.register(registry, vision) { browser }
-        if (prefs.getBoolean("chrome_mode", false) && ChromeAccessibilityService.instance != null) ChromeTools.register(registry)
+        if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
         registry.register(AgentTools.wait())
         val channel = object : HumanChannel {
             override fun ask(question: String, confirmOnly: Boolean): String? = askHumanBlocking(question, confirmOnly)
             override fun humanLogin(url: String?, why: String): Boolean {
+                // The user decides: nothing opens by itself. The agent asks first and carries on only if he agrees.
+                val consent = askHumanBlocking("محتاج تسجّل دخول بإيدك: $why\nتفتح شاشة تسجيل الدخول دلوقتي؟", true)
+                if (token != runToken || consent?.startsWith("yes") != true) return false
                 val latch = java.util.concurrent.CountDownLatch(1)
                 takeoverLatch = latch; takeoverWhy = why; takeoverOk = false
                 runOnUiThread { showScreen("takeover"); if (url != null) browser.navigate(url) }
                 latch.await()
-                runOnUiThread { showScreen("chat") }
-                return takeoverOk && !stopRequested
+                runOnUiThread { if (screen == "takeover") showScreen("chat") }
+                return takeoverOk && token == runToken
             }
         }
         registry.register(AgentTools.askHuman(channel))
@@ -426,6 +518,7 @@ class MainActivity : Activity() {
         val latch = java.util.concurrent.CountDownLatch(1)
         humanLatch = latch
         var answer: String? = null
+        try { AgentService.start(this, "محتاج ردك: " + question.take(50)) } catch (_: Exception) { }
         runOnUiThread {
             val input = EditText(this).apply { hint = "اكتب ردك"; if (confirmOnly) visibility = View.GONE }
             val builder = AlertDialog.Builder(this).setTitle("AI Dopamine يسأل").setMessage(question).setCancelable(false)
@@ -437,7 +530,7 @@ class MainActivity : Activity() {
             builder.show()
         }
         latch.await()
-        return if (stopRequested) null else answer
+        return if (stopRequested || AgentService.stopRequested) null else answer
     }
 
     private fun newChat() {
@@ -480,33 +573,34 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(3))
         }
         val addressRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val back = pillButton("‹") { browser.goBack() }.apply { textSize = 20f; setPadding(dp(9), dp(5), dp(9), dp(5)) }
+        val back = pillButton("‹") { userBrowser.goBackNow() }.apply { textSize = 20f; setPadding(dp(9), dp(5), dp(9), dp(5)) }
         addressRow.addView(back)
         addressInput = EditText(this).apply {
-            hint = "اكتب رابط الموقع"; setTextColor(white); setHintTextColor(muted); textSize = 12f
-            setSingleLine(true); inputType = InputType.TYPE_TEXT_VARIATION_URI
+            hint = "ابحث في Google أو اكتب رابط"; setTextColor(white); setHintTextColor(muted); textSize = 12f
+            setSingleLine(true); inputType = InputType.TYPE_TEXT_VARIATION_URI; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             background = rounded(panel2, 12); setPadding(dp(8), 0, dp(8), 0)
-            setText(browser.currentUrl())
-            setOnEditorActionListener { _, _, _ ->
+            setText(userBrowser.currentUrl())
+            setOnEditorActionListener { v, _, _ ->
                 val value = text.toString().trim()
-                if (value.isNotBlank()) browser.navigate(value)
+                if (value.isNotBlank()) userBrowser.navigate(value)
+                (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
                 true
             }
         }
         addressRow.addView(addressInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
             marginStart = dp(4); marginEnd = dp(4)
         })
-        addressRow.addView(pillButton("فتح") { browser.navigate(addressInput.text.toString()) }.apply {
+        addressRow.addView(pillButton("بحث") { userBrowser.navigate(addressInput.text.toString()); (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(addressInput.windowToken, 0) }.apply {
             setPadding(dp(10), dp(9), dp(10), dp(9))
         })
         top.addView(addressRow)
 
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        controls.addView(pillButton("↻") { browser.reload() }.apply { setPadding(dp(11), dp(6), dp(11), dp(6)) })
+        controls.addView(pillButton("↻") { userBrowser.reload() }.apply { setPadding(dp(11), dp(6), dp(11), dp(6)) })
         val modeButton = pillButton(if (desktop) "سطح المكتب ✓" else "سطح المكتب") {
             desktop = !desktop
             prefs.edit().putBoolean(desktopKey, desktop).apply()
-            browser.setDesktopMode(desktop)
+            userBrowser.setDesktopMode(desktop)
             this@MainActivity.showScreen("tools")
         }.apply { setPadding(dp(10), dp(7), dp(10), dp(7)); textSize = 11f }
         val modeParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(5); marginEnd = dp(5) }
@@ -517,8 +611,8 @@ class MainActivity : Activity() {
         top.addView(controls)
         root.addView(top)
 
-        attachBrowserHost(LinearLayout.LayoutParams(-1, 0, 1f))
-        if (browserView.url.isNullOrBlank()) browser.navigate("https://example.com")
+        attachUserHost(LinearLayout.LayoutParams(-1, 0, 1f))
+        if (userView.url.isNullOrBlank()) userBrowser.navigate(BrowserUrlPolicy.HOME)
     }
 
     private fun buildTakeover() {
@@ -528,7 +622,7 @@ class MainActivity : Activity() {
         row.addView(pillButton("تم، كمّل") { takeoverOk = true; takeoverLatch?.countDown() }.apply { background = rounded(accent, 14) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         row.addView(pillButton("إلغاء") { takeoverOk = false; takeoverLatch?.countDown() }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(row)
-        attachBrowserHost(LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
+        attachBrowserHost(LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) }, observer = false)
     }
 
     private fun buildSettings() {

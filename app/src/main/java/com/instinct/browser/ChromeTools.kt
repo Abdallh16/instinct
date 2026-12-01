@@ -12,7 +12,7 @@ object ChromeTools {
         val none = Schema.obj()
         t("chrome_open", "Open a URL in the user's real Chrome app (their logged-in session, Google sign-in works). Returns what Chrome shows.",
             Schema.obj(listOf("url"), "url" to Schema.str())) { s, a -> s.open(a.optString("url")) }
-        t("chrome_snapshot", "Read Chrome's screen as numbered elements. Sensitive fields are hidden.", none) { s, _ -> s.snapshot() }
+        t("chrome_snapshot", "Read your own Chrome tab (after chrome_open) as numbered elements. Sensitive fields are hidden.", none) { s, _ -> s.snapshot() }
         t("chrome_click", "Click element ref in Chrome.", Schema.obj(listOf("ref"), "ref" to Schema.int())) { s, a -> s.click(a.optInt("ref", -1)) }
         t("chrome_type", "Type text into the text field ref in Chrome. Never works on password/code/card fields.",
             Schema.obj(listOf("ref", "text"), "ref" to Schema.int(), "text" to Schema.str())) { s, a -> s.type(a.optInt("ref", -1), a.optString("text")) }

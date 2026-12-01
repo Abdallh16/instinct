@@ -19,6 +19,7 @@ class AgentService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopRequested = true
+            try { stopHook?.invoke() } catch (_: Exception) { }
             return START_NOT_STICKY
         }
         stopRequested = false
@@ -50,6 +51,8 @@ class AgentService : Service() {
         const val CHANNEL = "agent_run"
         const val ACTION_STOP = "com.instinct.assistant.STOP"
         @Volatile var stopRequested = false
+        /** Set by MainActivity: the notification Stop button runs the same stop as the in-app button. */
+        @Volatile var stopHook: (() -> Unit)? = null
 
         fun start(ctx: Context, text: String) {
             ctx.startForegroundService(Intent(ctx, AgentService::class.java).putExtra("text", text))

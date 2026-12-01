@@ -175,13 +175,13 @@ class BrowserController(
     // ---- navigation -------------------------------------------------------------------------
 
     fun navigate(rawUrl: String): Boolean {
-        val safe = BrowserUrlPolicy.normalize(rawUrl) ?: return false
+        val safe = BrowserUrlPolicy.resolve(rawUrl) ?: return false
         ui.post { val v = active(); loading[v] = true; v.loadUrl(safe) }
         return true
     }
 
     fun navigateAndWait(rawUrl: String, timeoutSeconds: Long = 55): String {
-        val safe = BrowserUrlPolicy.normalize(rawUrl) ?: return "الرابط مرفوض. المسموح HTTP وHTTPS فقط."
+        val safe = BrowserUrlPolicy.resolve(rawUrl) ?: return "الرابط مرفوض. المسموح HTTP وHTTPS فقط."
         val latch = CountDownLatch(1)
         var loadedUrl = safe
         ui.post {
@@ -210,6 +210,9 @@ class BrowserController(
         waitIdle()
         return "Went back." + drainEvents() + "\n" + snapshot()
     }
+
+    /** Non-blocking back for the user's own browser (UI thread safe). */
+    fun goBackNow() { ui.post { val v = active(); if (v.canGoBack()) v.goBack() } }
 
     fun reload(): Boolean { ui.post { active().reload() }; return true }
 
