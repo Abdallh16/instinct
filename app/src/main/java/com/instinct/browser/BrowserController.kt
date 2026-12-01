@@ -289,19 +289,40 @@ class BrowserController(
         return formatSnapshot(j, popupCount())
     }
 
+    /** Cheap fingerprint of what a click could change: url, title, text size, scroll, focus, checked/expanded counts. */
+    private fun pageSig(): String = executeJavaScript("(function(){try{var b=document.body;var a=document.activeElement;return [location.href,document.title,b?b.innerText.length:0,Math.round(scrollY),a?a.tagName+'#'+(a.id||''):'',document.querySelectorAll('input:checked').length,document.querySelectorAll('[aria-expanded=true]').length,document.querySelectorAll('dialog[open],[role=dialog]').length].join('|')}catch(e){return 'x'}})()", 5)
+
     fun click(ref: Int, mode: String = "tap"): String {
-        val loc = runOp("act", JSONObject().put("ref", ref).put("op", "locate"))
+        val before = pageSig()
+        var loc = runOp("act", JSONObject().put("ref", ref).put("op", "locate"))
         if (!loc.optBoolean("ok")) return refError(loc)
-        var how = "tap"
-        if (mode != "js" && tapAt(loc)) {
+        Thread.sleep(120) // let sticky headers / lazy layout settle, then aim again
+        loc = runOp("act", JSONObject().put("ref", ref).put("op", "locate"))
+        if (!loc.optBoolean("ok")) return refError(loc)
+        val covered = !loc.optBoolean("hit", true)
+        var how: String
+        if (mode != "js" && !covered && tapAt(loc)) {
             how = "tap"
         } else {
             val r = runOp("act", JSONObject().put("ref", ref).put("op", "jsclick"))
             if (!r.optBoolean("ok")) return refError(r)
-            how = "js-click"
+            how = if (covered) "js-click, because another element covers it so a tap would miss" else "js-click"
         }
         waitIdle(2500)
-        return "Clicked [$ref] ($how)." + drainEvents() + "\n" + snapshot()
+        var note = ""
+        if (pageSig() == before) {
+            Thread.sleep(700)
+            if (pageSig() == before) {
+                if (how == "tap") {
+                    // The tap landed on nothing useful: try a script click once. Checked/expanded state is in the
+                    // fingerprint, so a toggle that did change is never clicked twice.
+                    val r = runOp("act", JSONObject().put("ref", ref).put("op", "jsclick"))
+                    if (r.optBoolean("ok")) { waitIdle(2000); how = "tap, then js-click (the page did not react to the tap)" }
+                }
+                if (pageSig() == before) note = " Nothing visibly changed after the click; check the snapshot and try another element or a different route."
+            }
+        }
+        return "Clicked [$ref] ($how).$note" + drainEvents() + "\n" + snapshot()
     }
 
     fun typeText(ref: Int, text: String, submit: Boolean = false): String {

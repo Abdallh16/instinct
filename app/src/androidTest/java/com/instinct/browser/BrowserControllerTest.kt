@@ -59,6 +59,10 @@ class BrowserControllerTest {
                 <p id=r>none</p>
                 <iframe src="http://localhost:$p2/inner" width=300 height=140></iframe>
                 </body></html>"""
+            "/covered" -> """<html><head><title>Start</title><meta name=viewport content="width=device-width"></head><body>
+                <button id=b onclick="document.title='covered-clicked'">Hidden target</button>
+                <div style="position:fixed;left:0;top:0;width:100%;height:100%;z-index:9;background:rgba(0,0,0,0.01)"></div>
+                <p style="margin-top:2000px">end</p></body></html>"""
             "/popup" -> """<html><head><title>Popup</title></head><body><h2>Sign in popup</h2>
                 <input type=email placeholder="Email"><button onclick="window.close()">Sign in</button></body></html>"""
             else -> null } }
@@ -93,6 +97,12 @@ class BrowserControllerTest {
         assertTrue(s, s.contains("Interactive elements"))
         refOf(s, "button", "Open login"); refOf(s, "textbox", "Main email")
         assertTrue("iframe elements missing:\n$s", s.contains("Frame email") && s.contains("(iframe)"))
+    }
+
+    @Test fun clickFallsBackWhenElementIsCovered() {
+        val s = browser.navigateAndWait(url("/covered"))
+        val out = browser.click(refOf(s, "button", "Hidden target"))
+        assertTrue(out, out.contains("js-click") && out.contains("Title: covered-clicked"))
     }
 
     @Test fun realTapIsTrusted() {

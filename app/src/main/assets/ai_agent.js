@@ -107,7 +107,12 @@
     var el = refs[key];
     if (!el || !el.isConnected) return { ok: false, err: 'stale' };
     try {
-      if (op === 'locate') { el.scrollIntoView({ block: 'center', inline: 'center' }); return { ok: true, rect: center(el) }; }
+      if (op === 'locate') {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        var c = center(el), hit = true;
+        try { var top = el.ownerDocument.elementFromPoint(c.x, c.y); hit = !!top && (top === el || el.contains(top) || top.contains(el)); } catch (e) {}
+        return { ok: true, rect: c, hit: hit };
+      }
       if (op === 'jsclick') { el.scrollIntoView({ block: 'center' }); el.click(); return { ok: true }; }
       if (op === 'focus') { el.focus(); return { ok: true }; }
       if (op === 'settext') {

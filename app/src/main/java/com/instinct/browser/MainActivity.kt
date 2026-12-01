@@ -197,9 +197,21 @@ class MainActivity : Activity() {
         browserHost.observerOnly = observer
         browserView.setBackgroundColor(Color.WHITE)
         if (observer) {
-            root.addView(text("🤖 متصفح الوكيل (للمشاهدة فقط، شغله في الخلفية ومنفصل عن تابز بتاعتك)", 11f, accent, true).apply { setPadding(0, dp(4), 0, dp(2)) })
+            val lbl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            lbl.addView(text("🤖 متصفح الوكيل (للمشاهدة فقط)", 11f, accent, true).apply { setPadding(0, dp(4), 0, dp(2)) }, LinearLayout.LayoutParams(0, -2, 1f))
+            lbl.addView(pillButton("افتح في أدواتي ↗") { openAgentPageInTools() }.apply { textSize = 10f; setPadding(dp(8), dp(3), dp(8), dp(3)) })
+            root.addView(lbl)
         }
         root.addView(browserHost, lp)
+    }
+
+    /** Opens the page the agent is on in the user's own browser (cookies are shared, so logged-in pages open logged in). */
+    private fun openAgentPageInTools() {
+        val url = browser.currentUrl()
+        if (url.isBlank()) { Toast.makeText(this, "الوكيل لسه مفتحش صفحة", Toast.LENGTH_SHORT).show(); return }
+        userBrowser.navigate(url)
+        if (::addressInput.isInitialized) try { addressInput.setText(url) } catch (_: Exception) { }
+        showScreen("tools")
     }
 
     private fun attachUserHost(lp: LinearLayout.LayoutParams) {
@@ -806,7 +818,11 @@ class MainActivity : Activity() {
         controls.addView(pillButton("رجوع للشات") { showScreen("chat") }.apply {
             setPadding(dp(9), dp(7), dp(9), dp(7)); textSize = 11f
         })
+        controls.addView(pillButton("صفحة الوكيل") { openAgentPageInTools() }.apply { setPadding(dp(9), dp(7), dp(9), dp(7)); textSize = 11f })
         top.addView(controls)
+        val agentUrl = text("", 10f, muted, false).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        agentUrl.text = "الوكيل على: " + browser.currentUrl().ifBlank { "لا شيء" }
+        top.addView(agentUrl)
         root.addView(top)
 
         attachUserHost(LinearLayout.LayoutParams(-1, 0, 1f))
