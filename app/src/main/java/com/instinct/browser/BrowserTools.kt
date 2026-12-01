@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** Registers the browser_* tools over [BrowserController]. Every action returns a fresh numbered snapshot. */
 object BrowserTools {
-    fun register(registry: ToolRegistry, browser: () -> BrowserController) {
+    fun register(registry: ToolRegistry, vision: Boolean = false, browser: () -> BrowserController) {
         fun t(name: String, desc: String, params: JSONObject, body: (BrowserController, JSONObject) -> String) =
             registry.register(FunctionTool(name, desc, params) { a -> ToolResult(body(browser(), a)) })
         val none = Schema.obj()
@@ -34,6 +34,12 @@ object BrowserTools {
         t("browser_go_back", "Go back one page in history.", none) { b, _ -> b.goBack() }
         t("browser_close_popup", "Close the active popup window (for example a login popup after it is done) and return to the previous window.", none) { b, _ ->
             if (b.closePopup()) { Thread.sleep(500); "Popup closed.\n" + b.snapshot() } else "No popup is open." }
+        if (vision) registry.register(FunctionTool("browser_screenshot",
+            "Take a screenshot of the current page and look at it. Use when the snapshot text is not enough (images, captchas, layout, canvas).", none) { _ ->
+            val img = browser().screenshotBase64()
+            if (img == null) ToolResult("Screenshot failed: the browser view has no size yet.")
+            else ToolResult("Screenshot taken (image attached to the next message).", imageJpegBase64 = img)
+        })
         t("browser_get_url", "Get the current URL.", none) { b, _ -> b.currentUrl() }
     }
 }

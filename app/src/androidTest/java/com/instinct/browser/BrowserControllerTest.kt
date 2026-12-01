@@ -129,4 +129,20 @@ class BrowserControllerTest {
         val al = browser.click(refOf(sel, "button", "Show alert"))
         assertTrue(al, al.contains("hello dialog"))
     }
+
+    @Test fun screenshotProducesJpeg() {
+        browser.navigateAndWait(url("/main"))
+        Thread.sleep(500)
+        val img = browser.screenshotBase64()
+        assertTrue("screenshot is null", img != null)
+        val bytes = android.util.Base64.decode(img, android.util.Base64.DEFAULT)
+        assertTrue("too small: ${bytes.size}", bytes.size > 2000)
+        assertTrue("not a JPEG", bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte())
+    }
+
+    @Test fun userAgentDoesNotAnnounceWebView() {
+        browser.navigateAndWait(url("/main"))
+        val ua = browser.executeJavaScript("navigator.userAgent")
+        assertTrue(ua, !ua.contains("; wv"))
+    }
 }

@@ -71,7 +71,9 @@ class BrowserController(
         s.javaScriptCanOpenWindowsAutomatically = true
         s.setGeolocationEnabled(false)
         s.mediaPlaybackRequiresUserGesture = true
-        if (desktopMode) s.userAgentString = DESKTOP_UA
+        // Sites such as Google refuse sign-in when the user agent says "wv" (embedded WebView).
+        if (mobileUserAgent == null) mobileUserAgent = s.userAgentString.replace("; wv", "")
+        s.userAgentString = if (desktopMode) DESKTOP_UA else mobileUserAgent
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
         val js = script()
@@ -326,6 +328,28 @@ class BrowserController(
         val err = r.optString("err")
         return if (err == "stale") "Error: element [ref] is no longer on the page (the page changed). Use the latest snapshot:\n" + snapshot()
         else "Error: $err" + drainEvents()
+    }
+
+    /** JPEG screenshot of the active window, at most ~720 px wide, base64. Null if the view has no size yet. */
+    fun screenshotBase64(maxWidth: Int = 720, quality: Int = 60): String? {
+        var out: String? = null
+        val done = CountDownLatch(1)
+        ui.post {
+            try {
+                val v = active()
+                if (v.width > 0 && v.height > 0) {
+                    val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+                    v.draw(android.graphics.Canvas(bmp))
+                    val scaled = if (bmp.width > maxWidth) Bitmap.createScaledBitmap(bmp, maxWidth, (bmp.height * maxWidth.toFloat() / bmp.width).toInt(), true) else bmp
+                    val bos = java.io.ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+                    out = android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+                }
+            } catch (_: Throwable) { }
+            done.countDown()
+        }
+        done.await(5, TimeUnit.SECONDS)
+        return out
     }
 
     // ---- trusted input ------------------------------------------------------------------------

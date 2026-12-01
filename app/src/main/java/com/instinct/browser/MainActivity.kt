@@ -150,8 +150,9 @@ class MainActivity : Activity() {
             "history" -> buildHistory()
             "tools" -> buildTools()
             "settings" -> buildSettings()
+            "takeover" -> buildTakeover()
         }
-        root.addView(bottomNav())
+        if (target != "takeover") root.addView(bottomNav())
     }
 
     private fun buildHeader(title: String, subtitle: String? = null): LinearLayout {
@@ -325,7 +326,7 @@ class MainActivity : Activity() {
         }
 
     private fun sendMessage() {
-        if (busy) { stopRequested = true; humanLatch?.countDown(); Toast.makeText(this, "جاري الإيقاف...", Toast.LENGTH_SHORT).show(); return }
+        if (busy) { stopRequested = true; humanLatch?.countDown(); takeoverLatch?.countDown(); Toast.makeText(this, "جاري الإيقاف...", Toast.LENGTH_SHORT).show(); return }
         val prompt = composer.text.toString().trim()
         if (prompt.isBlank()) return
         if (apiKey.isBlank()) {
@@ -378,15 +379,29 @@ class MainActivity : Activity() {
     }
 
     private var humanLatch: java.util.concurrent.CountDownLatch? = null
+    private var takeoverLatch: java.util.concurrent.CountDownLatch? = null
+    private var takeoverWhy = ""
+    @Volatile private var takeoverOk = false
 
     private fun buildRegistry(): ToolRegistry {
         val registry = ToolRegistry()
-        BrowserTools.register(registry) { browser }
+        val vision = prefs.getBoolean("vision", true)
+        BrowserTools.register(registry, vision) { browser }
         registry.register(PlanTool())
         registry.register(AgentTools.wait())
-        registry.register(AgentTools.askHuman(object : HumanChannel {
+        val channel = object : HumanChannel {
             override fun ask(question: String, confirmOnly: Boolean): String? = askHumanBlocking(question, confirmOnly)
-        }))
+            override fun humanLogin(url: String?, why: String): Boolean {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                takeoverLatch = latch; takeoverWhy = why; takeoverOk = false
+                runOnUiThread { showScreen("takeover"); if (url != null) browser.navigate(url) }
+                latch.await()
+                runOnUiThread { showScreen("chat") }
+                return takeoverOk && !stopRequested
+            }
+        }
+        registry.register(AgentTools.askHuman(channel))
+        registry.register(AgentTools.askHumanLogin(channel))
         registry.register(AgentTools.terminate())
         return registry
     }
@@ -491,6 +506,16 @@ class MainActivity : Activity() {
         if (browserView.url.isNullOrBlank()) browser.navigate("https://example.com")
     }
 
+    private fun buildTakeover() {
+        root.addView(text("AI Dopamine محتاج مساعدتك", 17f, white, true).apply { setPadding(0, dp(4), 0, dp(4)) })
+        root.addView(text(takeoverWhy.ifBlank { "سجّل الدخول في الصفحة، وبعدها اضغط تم." }, 13f, muted, false).apply { setPadding(0, 0, 0, dp(8)) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(pillButton("تم، كمّل") { takeoverOk = true; takeoverLatch?.countDown() }.apply { background = rounded(accent, 14) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        row.addView(pillButton("إلغاء") { takeoverOk = false; takeoverLatch?.countDown() }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(row)
+        attachBrowserHost(LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
+    }
+
     private fun buildSettings() {
         root.addView(buildHeader("الإعدادات", "إعداد اتصال المزوّد والنماذج"))
         val scroll = ScrollView(this)
@@ -518,6 +543,15 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         form.addView(stepsInput)
+        var visionOn = prefs.getBoolean("vision", true)
+        val visionBtn = pillButton(if (visionOn) "لقطات الشاشة للنموذج: مفعّلة ✓" else "لقطات الشاشة للنموذج: متوقفة") { }
+        visionBtn.setOnClickListener {
+            visionOn = !visionOn
+            prefs.edit().putBoolean("vision", visionOn).apply()
+            visionBtn.text = if (visionOn) "لقطات الشاشة للنموذج: مفعّلة ✓" else "لقطات الشاشة للنموذج: متوقفة"
+        }
+        form.addView(visionBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        form.addView(text("تحتاج نموذج يفهم الصور. أوقفها لو النموذج نصي فقط.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(12)) })
         form.addView(text("مفتاح API", 13f, muted, true))
         keyInput = settingField("API key", apiKey).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
