@@ -30,6 +30,8 @@ private data class ChatMessage(val role: String, val content: String)
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("instinct", MODE_PRIVATE) }
+    private val secrets by lazy { SecretStore(prefs) }
+    private val memory by lazy { MemoryStore(this) }
     private val sessions = linkedMapOf<String, MutableList<ChatMessage>>()
     private var currentSession = "chat-1"
     private var screen = "chat"
@@ -66,6 +68,7 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         window.decorView.systemUiVisibility = 0
+        apiKey = try { secrets.load("api_key") } catch (_: Exception) { "" }
         loadSessions()
         if (sessions.isEmpty()) sessions["chat-1"] = mutableListOf()
         currentSession = sessions.keys.last()
@@ -350,19 +353,29 @@ class MainActivity : Activity() {
         val conversation = history.dropLast(1).map { it.role to it.content }
         val maxSteps = AgentLoopPolicy.parseBudget(prefs.getString("max_steps", null))
         stopRequested = false
+        try { AgentService.start(this, prompt.take(60)) } catch (_: Exception) { }
+        val runId = try { memory.startRun(sessionId, prompt) } catch (_: Exception) { -1L }
+        val profile = try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }
         worker.execute {
             val result = try {
                 val registry = buildRegistry()
                 val listener = object : AgentListener {
+                    var cur = 0; var curTool = ""; var curArgs = ""
+                    override fun onToolResult(tool: String, result: String) {
+                        if (runId > 0) try { memory.logStep(runId, cur, tool, curArgs, result) } catch (_: Exception) { }
+                    }
                     override fun onStep(step: Int, maxSteps: Int, tool: String, args: String) {
+                        cur = step; curTool = tool; curArgs = args
                         lastStatus = "خطوة $step/$maxSteps: $tool"
                         runOnUiThread { if (screen == "chat" && ::statusLabel.isInitialized) statusLabel.text = lastStatus }
                     }
                 }
-                AgentRunner().runConversation(AgentConfig(endpoint, model, apiKey, maxSteps), conversation, registry, listener) { stopRequested }
+                AgentRunner().runConversation(AgentConfig(endpoint, model, apiKey, maxSteps, profile), conversation, registry, listener) { stopRequested || AgentService.stopRequested }
             } catch (e: Exception) {
                 "حصلت مشكلة:\n" + describeProviderError(e)
             }
+            try { if (runId > 0) memory.finishRun(runId, result) } catch (_: Exception) { }
+            try { AgentService.stop(this) } catch (_: Exception) { }
             runOnUiThread {
                 val current = sessions[sessionId]
                 if (current != null && current.isNotEmpty()) {
@@ -388,6 +401,7 @@ class MainActivity : Activity() {
         val vision = prefs.getBoolean("vision", true)
         BrowserTools.register(registry, vision) { browser }
         registry.register(PlanTool())
+        MemoryTools.register(registry, memory)
         registry.register(AgentTools.wait())
         val channel = object : HumanChannel {
             override fun ask(question: String, confirmOnly: Boolean): String? = askHumanBlocking(question, confirmOnly)
@@ -524,6 +538,13 @@ class MainActivity : Activity() {
         endpointInput = settingField("https://integrate.api.nvidia.com/v1",
             prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1")
         form.addView(endpointInput)
+        val presets = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("NVIDIA NIM" to "https://integrate.api.nvidia.com/v1", "OpenAI" to "https://api.openai.com/v1",
+            "OpenRouter" to "https://openrouter.ai/api/v1", "Groq" to "https://api.groq.com/openai/v1").forEach { (label, url) ->
+            presets.addView(pillButton(label) { endpointInput.setText(url) }.apply { textSize = 10f; setPadding(dp(6), dp(8), dp(6), dp(8)) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        }
+        form.addView(presets, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         form.addView(text("النموذج", 13f, muted, true))
         modelInput = AutoCompleteTextView(this).apply {
             hint = "اختار نموذج أو اكتب اسمه"
@@ -557,7 +578,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         form.addView(keyInput)
-        form.addView(text("المفتاح يفضل في ذاكرة التطبيق فقط ولا يتم حفظه على الجهاز.", 11f, muted, false))
+        form.addView(text("المفتاح بيتحفظ مشفّر على جهازك (Android Keystore) ومش بيتكتب في أي ملف أو كود.", 11f, muted, false))
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val check = pillButton("فحص المفتاح والاتصال") { validateProvider() }
@@ -570,6 +591,11 @@ class MainActivity : Activity() {
         providerStatus = text("لم يتم فحص الاتصال بعد.", 12f, muted, false)
         providerStatus.setPadding(dp(3), dp(12), dp(3), dp(12))
         form.addView(providerStatus)
+        form.addView(pillButton("مسح المفتاح المحفوظ") {
+            apiKey = ""; keyInput.setText("")
+            try { secrets.save("api_key", "") } catch (_: Exception) { }
+            Toast.makeText(this, "اتمسح المفتاح", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         form.addView(pillButton("حفظ الإعدادات") {
             val endpoint = endpointInput.text.toString().trim()
             val model = modelInput.text.toString().trim()
@@ -580,12 +606,13 @@ class MainActivity : Activity() {
             } else {
                 prefs.edit().putString("endpoint", endpoint).putString("model", model).putString("max_steps", AgentLoopPolicy.parseBudget(stepsInput.text.toString()).toString()).apply()
                 apiKey = keyInput.text.toString().trim()
+                try { secrets.save("api_key", apiKey) } catch (_: Exception) { Toast.makeText(this, "تعذر حفظ المفتاح بشكل آمن", Toast.LENGTH_LONG).show() }
                 Toast.makeText(this, "اتحفظت الإعدادات", Toast.LENGTH_SHORT).show()
                 providerStatus.text = "الإعدادات اتحفظت. اعمل فحص اتصال للتأكد من المفتاح."
             }
         })
         form.addView(text("معلومة مهمة", 16f, white, true).apply { setPadding(0, dp(24), 0, dp(8)) })
-        form.addView(text("• فحص المفتاح بيستخدم طلب GET حقيقي إلى /v1/models بمفتاحك.\n• جلب النماذج بيعرض المعرفات التي يرجعها المزوّد لحسابك.\n• أخطاء HTTP ورسالة المزوّد بتظهر بالتفصيل.\n• إعادة المحاولة تلقائيًا للأخطاء المؤقتة فقط، وليس لأخطاء الإعدادات 4xx.\n• المفتاح يفضل في ذاكرة التطبيق فقط ولا يتم حفظه.", 12f, muted, false))
+        form.addView(text("• فحص المفتاح بيستخدم طلب GET حقيقي إلى /v1/models بمفتاحك.\n• جلب النماذج بيعرض المعرفات التي يرجعها المزوّد لحسابك.\n• أخطاء HTTP ورسالة المزوّد بتظهر بالتفصيل.\n• إعادة المحاولة تلقائيًا للأخطاء المؤقتة فقط، وليس لأخطاء الإعدادات 4xx.\n• المفتاح مشفّر على الجهاز، وتقدر تمسحه بزر «مسح المفتاح».", 12f, muted, false))
         scroll.addView(form)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     }
