@@ -9,7 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 data class NodeLite(
     val cls: String, val text: String, val desc: String, val hint: String, val viewId: String,
     val clickable: Boolean, val editable: Boolean, val scrollable: Boolean, val checked: Boolean?,
-    val password: Boolean, val bounds: Rect
+    val password: Boolean, val bounds: Rect, val sized: Boolean = true
 )
 
 object ChromeSnapshotFormatter {
@@ -37,7 +37,7 @@ object ChromeSnapshotFormatter {
     /** Returns the nodes worth showing (and the refs they map to). Interactive nodes get a ref; plain text is listed without one. */
     fun select(nodes: List<NodeLite>, max: Int = 150): List<NodeLite> =
         nodes.filter { n ->
-            val visible = n.bounds.width() > 1 && n.bounds.height() > 1
+            val visible = n.sized
             visible && (n.clickable || n.editable || n.scrollable || label(n).isNotEmpty())
         }.take(max)
 
@@ -94,7 +94,7 @@ class ChromeEngine {
         val r = Rect(); n.getBoundsInScreen(r)
         return NodeLite(n.className?.toString().orEmpty(), n.text?.toString().orEmpty(), n.contentDescription?.toString().orEmpty(),
             if (Build.VERSION.SDK_INT >= 26) n.hintText?.toString().orEmpty() else "", n.viewIdResourceName.orEmpty(),
-            n.isClickable, n.isEditable, n.isScrollable, if (n.isCheckable) n.isChecked else null, n.isPassword, r)
+            n.isClickable, n.isEditable, n.isScrollable, if (n.isCheckable) n.isChecked else null, n.isPassword, r, r.width() > 1 && r.height() > 1)
     }
 
     private fun node(ref: Int): AccessibilityNodeInfo? = interactive.getOrNull(ref - 1)?.let { nodes.getOrNull(it) }

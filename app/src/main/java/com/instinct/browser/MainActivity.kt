@@ -400,6 +400,7 @@ class MainActivity : Activity() {
         val registry = ToolRegistry()
         val vision = prefs.getBoolean("vision", true)
         BrowserTools.register(registry, vision) { browser }
+        if (prefs.getBoolean("chrome_mode", false) && ChromeAccessibilityService.instance != null) ChromeTools.register(registry)
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
         registry.register(AgentTools.wait())
@@ -572,6 +573,22 @@ class MainActivity : Activity() {
             visionBtn.text = if (visionOn) "لقطات الشاشة للنموذج: مفعّلة ✓" else "لقطات الشاشة للنموذج: متوقفة"
         }
         form.addView(visionBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        form.addView(text("التحكم في Chrome الحقيقي (إمكانية الوصول)", 13f, muted, true))
+        form.addView(text("لما تفعّله، AI Dopamine يقدر يقرأ شاشة Chrome فقط ويضغط ويكتب ويمرر بناءً على طلبك، علشان يستخدم حساباتك المسجلة. كلمات السر والأكواد وبيانات البطاقات بتتخفى ومش بيكتبها. تقدر توقفه من زر الإيقاف أو من إعدادات إمكانية الوصول في أي وقت.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(6)) })
+        val chromeStatus = text("", 12f, muted, false)
+        fun refreshChrome() { chromeStatus.text = if (ChromeAccessibilityService.instance != null) "الخدمة: مفعّلة ✓" else "الخدمة: غير مفعّلة (فعّلها من إعدادات إمكانية الوصول)" }
+        refreshChrome()
+        var chromeOn = prefs.getBoolean("chrome_mode", false)
+        val chromeBtn = pillButton(if (chromeOn) "وضع Chrome: مفعّل ✓" else "وضع Chrome: متوقف") { }
+        chromeBtn.setOnClickListener {
+            chromeOn = !chromeOn
+            prefs.edit().putBoolean("chrome_mode", chromeOn).apply()
+            chromeBtn.text = if (chromeOn) "وضع Chrome: مفعّل ✓" else "وضع Chrome: متوقف"
+            refreshChrome()
+        }
+        form.addView(chromeBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        form.addView(pillButton("فتح إعدادات إمكانية الوصول") { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        form.addView(chromeStatus, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         form.addView(text("تحتاج نموذج يفهم الصور. أوقفها لو النموذج نصي فقط.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(12)) })
         form.addView(text("مفتاح API", 13f, muted, true))
         keyInput = settingField("API key", apiKey).apply {
