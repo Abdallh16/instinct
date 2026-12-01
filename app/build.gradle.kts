@@ -11,8 +11,8 @@ android {
         applicationId = "com.instinct.assistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 600
-        versionName = "0.6.0-r2a"
+        versionCode = 610
+        versionName = "0.6.1-r2b"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

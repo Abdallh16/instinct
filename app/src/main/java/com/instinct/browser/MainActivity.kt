@@ -39,6 +39,17 @@ class MainActivity : Activity() {
     private var runThread: Thread? = null
     private var runner: AgentRunner? = null
     private var chromeTask = false
+    private val workspace by lazy { Workspace(java.io.File(filesDir, "workspace")) }
+    private val credProvider = object : CredentialProvider {
+        override fun names(): List<String> = (prefs.getString("cred_names", "") ?: "").split(",").filter { it.isNotBlank() }
+        override fun get(name: String): Credential? {
+            if (name !in names()) return null
+            val secret = try { secrets.load("cred_$name") } catch (_: Exception) { "" }
+            if (secret.isBlank()) return null
+            return Credential(name, secret, prefs.getString("cred_scheme_$name", "Bearer") ?: "Bearer", prefs.getString("cred_host_$name", "") ?: "")
+        }
+    }
+    private fun confirmBlocking(text: String): Boolean = askHumanBlocking("طلب بيغيّر حاجة بره:\n$text\nتوافق؟", true)?.startsWith("yes") == true
     private val manager = AgentManager(maxConcurrent = 3, maxBrowser = 1)
     private val lease = BrowserLease()
     private var canvasOpen = false
@@ -103,6 +114,7 @@ class MainActivity : Activity() {
         browserView = WebView(this)
         browserHost.addView(browserView, ViewGroup.LayoutParams(-1, -1))
         browser = newController(browserView)
+        browser.workspace = workspace
         userHost = android.widget.FrameLayout(this)
         userView = WebView(this)
         userHost.addView(userView, ViewGroup.LayoutParams(-1, -1))
@@ -135,6 +147,7 @@ class MainActivity : Activity() {
             fresh.setBackgroundColor(Color.WHITE)
             browserHost.addView(fresh, 0, ViewGroup.LayoutParams(-1, -1))
             browser = newController(fresh)
+            browser.workspace = workspace
             if (::addressInput.isInitialized) addressInput.setText(url)
             Toast.makeText(this, "محرك المتصفح اتعطل وتمت إعادة تشغيله. جرّب إعادة تحميل الصفحة.", Toast.LENGTH_LONG).show()
         }
@@ -525,7 +538,7 @@ class MainActivity : Activity() {
         thinkingSince = android.os.SystemClock.uptimeMillis()
         try { AgentService.start(this, prompt.take(60)) } catch (_: Exception) { }
         val runId = try { memory.startRun(sessionId, prompt) } catch (_: Exception) { -1L }
-        val profile = (try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }) + "\n\n" + ORCHESTRATOR_NOTE
+        val profile = (try { MemoryProfile.summary(memory.facts(), recent = memory.recentSummaries()) } catch (_: Exception) { "" }) + "\n\n" + ORCHESTRATOR_NOTE
         val useChrome = chromeTask
         val thisRunner = AgentRunner(); runner = thisRunner
         runThread = Thread {
@@ -547,7 +560,7 @@ class MainActivity : Activity() {
                 if (token != runToken) "تم إيقاف المهمة." else "حصلت مشكلة:\n" + describeProviderError(e)
             }
             if (token == runToken) {
-                try { if (runId > 0) memory.finishRun(runId, result) } catch (_: Exception) { }
+                try { if (runId > 0) memory.finishRun(runId, result); memory.addSummary("chat", prompt, result) } catch (_: Exception) { }
                 maybeStopService()
                 runOnUiThread {
                     if (token != runToken) return@runOnUiThread
@@ -579,6 +592,8 @@ class MainActivity : Activity() {
         BrowserTools.register(registry, vision) { browser }
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
+        FileTools.register(registry, workspace) { browser }
+        registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking(it) }))
         ManagerTools.register(registry, manager) { title, mode, task, maxSteps -> spawnAgent(title, mode, task, maxSteps) }
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
@@ -610,11 +625,12 @@ class MainActivity : Activity() {
         val endpoint = prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1"
         val model = prefs.getString("model", "nvidia/nemotron-3.5-super-vl-120b-a12b") ?: "nvidia/nemotron-3.5-super-vl-120b-a12b"
         val sessionId = currentSession
-        val profile = (try { MemoryProfile.summary(memory.facts()) } catch (_: Exception) { "" }) +
+        val profile = (try { MemoryProfile.summary(memory.facts(), recent = memory.recentSummaries()) } catch (_: Exception) { "" }) +
             "\n\nYou are a SUB-AGENT working for the chat orchestrator, not talking to the user. Do exactly your task, then answer with a short report (your final answer is delivered to the orchestrator and the user). If you need a login or a human decision you cannot get, stop and report that."
         val cfg = AgentConfig(endpoint, model, apiKey, maxSteps, profile)
         val (job, msg) = manager.spawn(title, mode, task, maxSteps, cfg, { j -> buildSubRegistry(j) }) { j ->
             lease.release("job${j.id}")
+            try { memory.addSummary("#${j.id} ${j.title}", j.task, j.result) } catch (_: Exception) { }
             runOnUiThread {
                 val list = sessions[sessionId]
                 if (list != null) {
@@ -637,6 +653,8 @@ class MainActivity : Activity() {
             BrowserTools.register(registry, prefs.getBoolean("vision", true)) { browser }
             registry.guard("browser_") { if (lease.acquire("job${job.id}")) null else "The agent browser is in use by ${lease.owner}. Wait a bit and retry, or finish with what you have." }
         }
+        FileTools.register(registry, workspace, if (job.mode == "browser") ({ browser }) else null)
+        registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking("وكيل #${job.id}: " + it) }))
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
         registry.register(AgentTools.wait())
@@ -820,6 +838,34 @@ class MainActivity : Activity() {
         form.addView(pillButton("فتح إعدادات إمكانية الوصول") { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         form.addView(chromeStatus, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         form.addView(text("تحتاج نموذج يفهم الصور. أوقفها لو النموذج نصي فقط.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(12)) })
+        form.addView(text("حسابات API للأدوات (GitHub, Notion...)", 13f, muted, true))
+        form.addView(text("بتحفظ توكن مشفّر. الوكيل بيستخدمه بالاسم بس ومش بيشوفه، ومربوط بدومين واحد. أي طلب بيغيّر حاجة بيطلب موافقتك.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(4)) })
+        val credName = settingField("اسم الحساب مثلا github", "")
+        val credHost = settingField("الدومين المسموح مثلا api.github.com", "")
+        val credToken = settingField("التوكن", "").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val credList = text("", 11f, muted, false)
+        fun refreshCreds() { credList.text = "المحفوظ: " + (credProvider.names().joinToString("، ").ifBlank { "لا شيء" }) + "  (اكتب الاسم واضغط حذف لمسحه)" }
+        refreshCreds()
+        form.addView(credName); form.addView(credHost); form.addView(credToken)
+        val cr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        cr.addView(pillButton("حفظ الحساب") {
+            val n = credName.text.toString().trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+            val h = credHost.text.toString().trim().lowercase()
+            val t = credToken.text.toString().trim()
+            if (n.isEmpty() || h.isEmpty() || t.isEmpty() || !h.contains('.')) { Toast.makeText(this, "الاسم والدومين والتوكن مطلوبين", Toast.LENGTH_SHORT).show(); return@pillButton }
+            secrets.save("cred_$n", t)
+            prefs.edit().putString("cred_host_$n", h).putString("cred_scheme_$n", "Bearer").putString("cred_names", (credProvider.names() + n).distinct().joinToString(",")).apply()
+            credToken.setText(""); refreshCreds(); Toast.makeText(this, "اتحفظ مشفّر", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        cr.addView(pillButton("حذف") {
+            val n = credName.text.toString().trim().lowercase()
+            if (n in credProvider.names()) {
+                secrets.save("cred_$n", "")
+                prefs.edit().putString("cred_names", (credProvider.names() - n).joinToString(",")).apply(); refreshCreds()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        form.addView(cr)
+        form.addView(credList, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         form.addView(text("مفتاح API", 13f, muted, true))
         keyInput = settingField("API key", apiKey).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD

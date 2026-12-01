@@ -32,6 +32,9 @@ class BrowserController(
     private val loading = java.util.WeakHashMap<WebView, Boolean>()
     private val pendingLoads = mutableListOf<Pair<WebView, (String) -> Unit>>()
     private val events = mutableListOf<String>()
+    /** Folder for browser downloads (set by the app); a file staged here is given to the next file picker. */
+    @Volatile var workspace: Workspace? = null
+    @Volatile var stagedUpload: java.io.File? = null
     @Volatile private var desktopMode = false
     @Volatile private var lastUrl = ""
     private var mobileUserAgent: String? = null
@@ -79,6 +82,20 @@ class BrowserController(
         val js = script()
         if (js != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try { WebViewCompat.addDocumentStartJavaScript(view, js, setOf("*")) } catch (_: Exception) { }
+        }
+        view.setDownloadListener { url, ua, disposition, mime, _ ->
+            val ws = workspace
+            if (ws == null || !(url.startsWith("http://") || url.startsWith("https://"))) { note("download blocked") }
+            else Thread {
+                try {
+                    val cookie = CookieManager.getInstance().getCookie(url).orEmpty()
+                    val name = URLUtil.guessFileName(url, disposition, mime)
+                    val req = okhttp3.Request.Builder().url(url).header("User-Agent", ua).apply { if (cookie.isNotEmpty()) header("Cookie", cookie) }.build()
+                    okhttp3.OkHttpClient().newCall(req).execute().use { r ->
+                        note(if (r.isSuccessful) "downloaded: " + ws.save("downloads", name, r.body!!.byteStream()) else "download failed HTTP ${r.code}")
+                    }
+                } catch (e: Exception) { note("download failed: ${e.message}") }
+            }.start()
         }
         view.webViewClient = client()
         view.webChromeClient = chrome()
@@ -151,7 +168,10 @@ class BrowserController(
             note("prompt dialog (default used): ${message?.take(160)}"); result.confirm(defaultValue ?: ""); return true
         }
         override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-            cb.onReceiveValue(null); note("site asked to pick a file (not supported; tell the user)"); return true
+            val f = stagedUpload
+            if (f != null && f.isFile) { stagedUpload = null; cb.onReceiveValue(arrayOf(Uri.fromFile(f))); note("attached file ${f.name} to the page's file picker") }
+            else { cb.onReceiveValue(null); note("site asked to pick a file; none staged (use browser_upload_file first)") }
+            return true
         }
         override fun onPermissionRequest(request: PermissionRequest) {
             request.deny(); note("site asked for permission ${request.resources.joinToString()} (denied)")
