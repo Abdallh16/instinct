@@ -55,6 +55,12 @@ Secondary, later phase: Accessibility Service restricted to Chrome so the agent 
 - Renamed to "AI agent" everywhere the user sees it. The package id stays com.instinct.assistant so the update installs over the old build and keeps settings, memory and files.
 - max_tokens per model message 2048 -> 4096, and the prompt now forbids retyping large text (extract to a file instead).
 
+### Round 5: reliability, Chrome text, reports (v0.8.1-report)
+- `browser_wait_for`: wait for a text or a selector instead of guessing how long a page needs.
+- `chrome_read_page`: read all visible text out of the agent's own Chrome tab (Google pages, where the in-app browser is not allowed), optionally straight into a file.
+- Schedules are re-armed after a reboot or an app update (BootReceiver), so a scheduled task no longer needs the app opened first.
+- After every run the chat says which files the agent created or changed, with the Files screen one tap away.
+
 ## Build order
 
 1. Import the WebView version (render 1c414f7), rename, get CI green on ARMv7 and an emulator smoke test.

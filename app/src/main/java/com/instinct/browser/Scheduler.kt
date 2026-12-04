@@ -45,7 +45,7 @@ object ScheduleTools {
     fun register(registry: ToolRegistry, store: ScheduleStore, arm: () -> Unit, now: () -> Long = { System.currentTimeMillis() }, session: () -> String) {
         val fmt = { ms: Long -> SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(ms) }
         registry.register(FunctionTool("schedule_task",
-            "Schedule a task to run later in the background by a sub-agent. Give in_minutes (from now) OR at as local time 'yyyy-MM-dd HH:mm'. The task must be complete and self-contained. It starts while the app process is alive (a notification keeps it alive); if the phone killed the app, it starts when the user opens it or taps the notification.",
+            "Schedule a task to run later in the background by a sub-agent. Give in_minutes (from now) OR at as local time 'yyyy-MM-dd HH:mm'. The task must be complete and self-contained. The alarm is restored after a reboot or an app update. If the phone killed the app, the task starts when the alarm fires (a notification brings you in) or when the app is opened.",
             Schema.obj(listOf("task"), "task" to Schema.str(), "title" to Schema.str(), "mode" to Schema.enum("browser", "general"),
                 "in_minutes" to Schema.int(), "at" to Schema.str("local time yyyy-MM-dd HH:mm"))) { a ->
             val whenMs = ScheduleStore.parseWhen(a.optInt("in_minutes", 0), a.optString("at"), now())

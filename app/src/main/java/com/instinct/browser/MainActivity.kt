@@ -599,6 +599,7 @@ class MainActivity : Activity() {
         val runId = try { memory.startRun(sessionId, prompt) } catch (_: Exception) { -1L }
         val profile = (try { MemoryProfile.summary(memory.facts(), recent = memory.recentSummaries()) } catch (_: Exception) { "" }) + "\n\n" + ORCHESTRATOR_NOTE
         val useChrome = chromeTask
+        val filesBefore = workspaceSnapshot()
         val thisRunner = AgentRunner(); runner = thisRunner
         runThread = Thread {
             val result = try {
@@ -621,12 +622,13 @@ class MainActivity : Activity() {
             if (token == runToken) {
                 try { if (runId > 0) memory.finishRun(runId, result); memory.addSummary("chat", prompt, result) } catch (_: Exception) { }
                 maybeStopService()
+                val filesLine = changesSince(filesBefore)
                 runOnUiThread {
                     if (token != runToken) return@runOnUiThread
                     val current = sessions[sessionId]
                     if (current != null && current.isNotEmpty()) {
                         if (current.last().content == "جاري التفكير...") current.removeAt(current.lastIndex)
-                        current.add(ChatMessage("assistant", result))
+                        current.add(ChatMessage("assistant", result + filesLine))
                     }
                     busy = false
                     maybeStopService()
@@ -694,6 +696,7 @@ class MainActivity : Activity() {
         val profile = (try { MemoryProfile.summary(memory.facts(), recent = memory.recentSummaries()) } catch (_: Exception) { "" }) +
             "\n\nYou are a SUB-AGENT working for the chat orchestrator, not talking to the user. Do exactly your task, then answer with a short report (your final answer is delivered to the orchestrator and the user). If you need a login or a human decision you cannot get, stop and report that."
         val cfg = AgentConfig(endpoint, model, apiKey, maxSteps, profile)
+        val filesBefore = workspaceSnapshot()
         val (job, msg) = manager.spawn(title, mode, task, maxSteps, cfg, { j -> buildSubRegistry(j) }) { j ->
             lease.release("job${j.id}")
             try { memory.addSummary("#${j.id} ${j.title}", j.task, j.result) } catch (_: Exception) { }
@@ -701,7 +704,7 @@ class MainActivity : Activity() {
                 val list = sessions[sessionId]
                 if (list != null) {
                     val icon = if (j.status == "done") "✅" else if (j.status == "stopped") "⏹" else "⚠️"
-                    list.add(ChatMessage("assistant", "$icon وكيل #${j.id} (${j.title}):\n${j.result}"))
+                    list.add(ChatMessage("assistant", "$icon وكيل #${j.id} (${j.title}):\n${j.result}" + changesSince(filesBefore)))
                     saveSessions()
                     if (screen == "chat" && currentSession == sessionId) showScreen("chat")
                 }
@@ -841,6 +844,30 @@ class MainActivity : Activity() {
 
         attachUserHost(LinearLayout.LayoutParams(-1, 0, 1f))
         if (userView.url.isNullOrBlank()) userBrowser.navigate(BrowserUrlPolicy.HOME)
+    }
+
+    /** File paths with their modified time, so a finished run can say what it actually created. */
+    private fun workspaceSnapshot(): Map<String, Long> = try {
+        val root = workspace.resolve(".") ?: return emptyMap()
+        root.walkTopDown().filter { it.isFile && it.length() < 50_000_000 }.take(2000)
+            .associate { workspace.rel(it) to it.lastModified() }
+    } catch (_: Exception) { emptyMap() }
+
+    private fun changesSince(before: Map<String, Long>): String {
+        val now = workspaceSnapshot()
+        val created = now.keys.filter { it !in before }
+        val edited = now.keys.filter { before[it] != null && before[it] != now[it] }
+        if (created.isEmpty() && edited.isEmpty()) return ""
+        val sb = StringBuilder("\n\n📄 ")
+        if (created.isNotEmpty()) {
+            sb.append("ملفات جديدة: ").append(created.take(6).joinToString("، "))
+            if (created.size > 6) sb.append(" و${created.size - 6} غيرها")
+        }
+        if (edited.isNotEmpty()) {
+            if (created.isNotEmpty()) sb.append(" • ")
+            sb.append("معدّلة: ").append(edited.take(6).joinToString("، "))
+        }
+        return sb.toString()
     }
 
     // ---- test hooks (instrumentation only) ----------------------------------------------------
