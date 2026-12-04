@@ -49,6 +49,12 @@ class ExtractTest {
                 <h1>Generated</h1><p>Here is the code:</p>
                 <pre id="out"><code>${code.replace("<", "&lt;")}</code></pre>
                 </body></html>"""
+            "/copy" -> """<html><head><title>Copy page</title><meta name=viewport content="width=device-width"></head><body>
+                <pre id=c>${code.replace("<", "&lt;")}</pre>
+                <button id=cp onclick="var r=document.createRange();r.selectNodeContents(document.getElementById('c'));var s=getSelection();s.removeAllRanges();s.addRange(r);document.execCommand('copy')">Copy code</button>
+                </body></html>"""
+            "/late" -> """<html><body><div id=box>loading</div>
+                <script>setTimeout(function(){document.getElementById('box').textContent='ready now'},1500)</script></body></html>"""
             "/text" -> """<html><body><textarea id=t rows=8 cols=40></textarea>
                 <button onclick="document.title='len-'+document.getElementById('t').value.length">Check</button></body></html>"""
             else -> null } }
@@ -122,5 +128,27 @@ class ExtractTest {
         val buttonRef = Regex("""\[(\d+)] button""").find(out)!!.groupValues[1].toInt()
         val after = browser.click(buttonRef)
         assertTrue(after, after.contains("len-1500"))
+    }
+
+    @Test fun copyButtonThenClipboardGivesTheWholeCode() {
+        browser.navigateAndWait(url("/copy"))
+        val snap = browser.snapshot()
+        val ref = Regex("""\[(\d+)] button "Copy code"""").find(snap)!!.groupValues[1].toInt()
+        browser.click(ref)
+        Thread.sleep(600)
+        val text = ClipboardTools.read(activity)
+        assertTrue("the page's copy button did not reach the clipboard", text != null)
+        assertTrue("clipboard has ${text!!.length} chars", text.contains("line 1 of a long generated script"))
+        assertTrue("clipboard has ${text.length} chars", text.contains("line 400 of a long generated script"))
+        ws.write("code/from-clipboard.py", text, false)
+        assertTrue(ws.info("code/from-clipboard.py").contains("400 lines"))
+    }
+
+    @Test fun waitForWaitsForLateText() {
+        browser.navigateAndWait(url("/late"))
+        val out = browser.waitFor("ready now", null, 10)
+        assertTrue(out, out.contains("Appeared after"))
+        val miss = browser.waitFor("never appears here", null, 2)
+        assertTrue(miss, miss.contains("Still not there"))
     }
 }
