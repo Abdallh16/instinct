@@ -76,7 +76,13 @@ jobs:
           script: |
             ./scripts/smoke.sh
             adb uninstall com.instinct.assistant
+            set +e
             gradle connectedDebugAndroidTest
+            RC=$?
+            if [ $RC -ne 0 ]; then
+              python3 scripts/report-test-failures.py
+              exit $RC
+            fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
