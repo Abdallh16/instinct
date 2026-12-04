@@ -843,6 +843,12 @@ class MainActivity : Activity() {
         if (userView.url.isNullOrBlank()) userBrowser.navigate(BrowserUrlPolicy.HOME)
     }
 
+    // ---- test hooks (instrumentation only) ----------------------------------------------------
+
+    internal fun openForTest(target: String) { showScreen(target) }
+    internal fun openFileForTest(path: String) { fileViewPath = path; showScreen("file") }
+    internal fun workspaceForTest(): Workspace = workspace
+
     // ---- files: what the agent made, visible and editable by the user --------------------------
 
     private var filesPath = ""

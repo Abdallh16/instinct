@@ -32,10 +32,12 @@ shot() { adb exec-out screencap -p > "$OUT/$1.png"; }
 
 shot 01-chat
 dump chat
-grep -q "AI Dopamine" "$OUT/chat.xml" || { echo "BRANDING TEXT MISSING"; exit 1; }
+grep -q "AI agent" "$OUT/chat.xml" || { echo "BRANDING TEXT MISSING (expected AI agent)"; exit 1; }
 tap_text "الإعدادات" && shot 02-settings
 tap_text "الأدوات" && sleep 6 && shot 03-browser-tab
 tap_text "شات" && shot 04-back-chat
+tap_text "الأدوات" && tap_text "الملفات" && shot 05-files
+dump files
 adb logcat -d > "$OUT/logcat.txt"
 if adb shell pidof "$PKG" | grep -q .; then echo "APP RUNNING"; else echo "APP NOT RUNNING"; exit 1; fi
 if grep -E "FATAL EXCEPTION|ANR in" "$OUT/logcat.txt" | grep -q .; then echo "CRASH IN LOGCAT"; grep -E -A8 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -40; exit 1; fi
