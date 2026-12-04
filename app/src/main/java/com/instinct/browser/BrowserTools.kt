@@ -42,6 +42,11 @@ object BrowserTools {
         t("browser_find", "Find elements on the page by label text and return them as a fresh numbered list. Much cheaper than a full snapshot on heavy pages.",
             Schema.obj(listOf("text"), "text" to Schema.str("word or phrase in the element's label"))) { b, a ->
             b.findText(a.optString("text"), 12) }
+        t("browser_wait_for", "Wait until the page shows a text (or matches a CSS selector), then return a fresh snapshot. Use this instead of guessing how long a page needs.",
+            Schema.obj(emptyList(), "text" to Schema.str("text that should appear"), "selector" to Schema.str("or a CSS selector"),
+                "timeout_sec" to Schema.int("default 15, max 60"))) { b, a ->
+            if (a.optString("text").isBlank() && a.optString("selector").isBlank()) "Error: pass text or selector."
+            else b.waitFor(a.optString("text"), a.optString("selector"), a.optInt("timeout_sec", 15)) }
         t("browser_click", "Click the element with number ref. Uses a real touch tap (works for login buttons that ignore script clicks). Returns a fresh snapshot.",
             Schema.obj(listOf("ref"), "ref" to Schema.int("element number from the latest snapshot"),
                 "mode" to Schema.enum("tap", "js", description = "tap (default, real touch) or js (script click fallback)"))) { b, a ->

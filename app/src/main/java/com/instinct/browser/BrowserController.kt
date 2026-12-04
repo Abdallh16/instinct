@@ -471,6 +471,27 @@ class BrowserController(
         return "Inserted ${r.optInt("inserted")} chars into [$ref] by script (the page's editor may need a key event). Field now holds ${r.optInt("length")} chars.\n" + snapshot()
     }
 
+    /** Waits until the page shows [text] (or matches [selector]); returns a fresh snapshot when it does. */
+    fun waitFor(text: String?, selector: String?, timeoutSeconds: Int): String {
+        val secs = timeoutSeconds.coerceIn(1, 60)
+        val t0 = SystemClock.uptimeMillis()
+        val end = t0 + secs * 1000L
+        val probe = if (!selector.isNullOrBlank())
+            "(function(){try{return !!document.querySelector(" + JSONObject.quote(selector) + ")}catch(e){return false}})()"
+        else
+            "(function(){try{return (document.body?document.body.innerText:'').indexOf(" + JSONObject.quote(text.orEmpty()) + ")>=0}catch(e){return false}})()"
+        while (SystemClock.uptimeMillis() < end) {
+            if (executeJavaScript(probe, 5) == "true") {
+                waitIdle(2500)
+                val what = if (!selector.isNullOrBlank()) selector else "\"" + text + "\""
+                return "Appeared after ${SystemClock.uptimeMillis() - t0}ms: $what\n" + snapshot()
+            }
+            Thread.sleep(250)
+        }
+        val what = if (!selector.isNullOrBlank()) selector else "\"" + text + "\""
+        return "Still not there after ${secs}s: $what. The page may be slow, or the text differs. Current state:\n" + snapshot()
+    }
+
     /** Finds interactive elements whose label contains [query] and returns them as a fresh numbered list. */
     fun findText(query: String, limit: Int = 12): String {
         val j = runOp("find", JSONObject().put("q", query).put("limit", limit), 10000)

@@ -97,6 +97,29 @@ class ChromeEngine {
             n.isClickable, n.isEditable, n.isScrollable, if (n.isCheckable) n.isChecked else null, n.isPassword, r, r.width() > 1 && r.height() > 1)
     }
 
+    /** All visible text on the page in reading order, skipping sensitive fields. */
+    fun pageText(root: AccessibilityNodeInfo?, cap: Int = 200000): String {
+        if (root == null) return ""
+        val sb = StringBuilder()
+        walkText(root, sb, 0, cap)
+        return sb.toString()
+    }
+
+    private fun walkText(n: AccessibilityNodeInfo, sb: StringBuilder, depth: Int, cap: Int) {
+        if (sb.length >= cap || depth > 80) return
+        if (n.isVisibleToUser) {
+            val l = toLite(n)
+            if (!ChromeSnapshotFormatter.isSensitive(l)) {
+                val t = (n.text?.toString().orEmpty().ifBlank { n.contentDescription?.toString().orEmpty() }).trim()
+                if (t.isNotEmpty()) {
+                    if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append('\n')
+                    sb.append(t)
+                }
+            }
+        }
+        for (i in 0 until n.childCount) n.getChild(i)?.let { walkText(it, sb, depth + 1, cap) }
+    }
+
     private fun node(ref: Int): AccessibilityNodeInfo? = interactive.getOrNull(ref - 1)?.let { nodes.getOrNull(it) }
     private fun liteOf(ref: Int): NodeLite? = interactive.getOrNull(ref - 1)?.let { lite.getOrNull(it) }
 

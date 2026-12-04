@@ -651,7 +651,7 @@ class MainActivity : Activity() {
         BrowserTools.register(registry, vision, { browser }, { workspace },
             { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) })
         ClipboardTools.register(registry, workspace) { this }
-        if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
+        if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) { workspace } }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
         registry.register(python.tool())

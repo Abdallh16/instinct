@@ -29,6 +29,14 @@ class ChromeAccessibilityService : AccessibilityService() {
 
     fun snapshot(): String = if (!ownTab) "Call chrome_open first (own tab only)." else engine.snapshot(chromeRoot()).let { if (chromeRoot() == null) "Chrome is not in front. Use chrome_open first." else it }
 
+    /** Every visible text on the page (no element numbers), for copying content out of a Google page. */
+    fun readText(): String {
+        if (!ownTab) return "Call chrome_open first (own tab only)."
+        val root = chromeRoot() ?: return "Chrome is not in front. Use chrome_open first."
+        val t = engine.pageText(root)
+        return if (t.isBlank()) "The page shows no readable text right now." else t
+    }
+
     fun click(ref: Int): String {
         guard()?.let { return it }
         val err = engine.click(ref)
