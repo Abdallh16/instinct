@@ -65,6 +65,8 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Emulator smoke (Android 10, 720x1480)
+        id: smoke
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -74,15 +76,24 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
-            ./scripts/smoke.sh
+            mkdir -p smoke-out
+            ./scripts/smoke.sh 2>&1 | tee smoke-out/smoke.log
             adb uninstall com.instinct.assistant
-            set +e
-            gradle connectedDebugAndroidTest
-            RC=$?
-            if [ $RC -ne 0 ]; then
-              python3 scripts/report-test-failures.py
-              exit $RC
-            fi
+            gradle connectedDebugAndroidTest 2>&1 | tee smoke-out/instrumented.log
+      # Runs in a normal step so ::error:: lines reach the check-run annotations (the emulator action swallows them).
+      - name: Explain the smoke failure
+        if: steps.smoke.outcome == 'failure'
+        run: |
+          echo "== smoke.log tail =="; tail -40 smoke-out/smoke.log || true
+          echo "== instrumented.log tail =="; tail -60 smoke-out/instrumented.log || true
+          python3 scripts/report-test-failures.py || true
+          if [ -f smoke-out/smoke.log ]; then
+            grep -a -E "SMOKE OK|MISSING|NOT FOUND|FAILED|CRASH|SCREEN SIZE|APP NOT RUNNING|TAP TARGET" smoke-out/smoke.log | head -10 | while IFS= read -r line; do echo "::error::smoke: $line"; done
+          fi
+          if [ -f smoke-out/instrumented.log ]; then
+            grep -a -E "^.*> .* FAILED|Tests? on .* failed|AssertionError|junit.framework" smoke-out/instrumented.log | head -12 | while IFS= read -r line; do echo "::error::test: $line"; done
+          fi
+          exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
