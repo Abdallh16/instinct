@@ -1,4 +1,4 @@
-# AI Dopamine (repo: instinct)
+# AI agent (repo: instinct)
 
 A personal AI assistant Android app that can use a web browser by itself. Built for a Samsung Galaxy J6 (ARMv7, Android 10, 2-4 GB RAM, no PC). Status: build in progress. See Build log at the end.
 
@@ -45,6 +45,16 @@ Secondary, later phase: Accessibility Service restricted to Chrome so the agent 
 13. Settings: save provider URL and model; API key stored with Android Keystore backed encrypted preferences (the old version kept it in memory only). Presets for NVIDIA NIM (https://integrate.api.nvidia.com/v1).
 14. Foreground service during a task so Android does not kill the agent in the background.
 
+### Round 4: the large-text bridge, files UI, rename (v0.8.0-bridge)
+- `browser_extract`: copy a block of a page straight into a file in the app folder, in 16k-char chunks, no model in the middle. Auto-picks the biggest code/pre/editor block, or takes a ref or CSS selector. This is what makes "copy the code the site generated" work for files far larger than one model message.
+- `browser_copy`: click a site's own Copy button and save the clipboard to a file in one step. `clipboard_read` / `clipboard_write` for the clipboard itself (Android 10 only allows reads while the app is in front, and the tools say so).
+- Blob downloads: a page that exports with a `blob:` URL is now read through the page and saved, instead of being dropped.
+- `browser_paste`: put a whole file into a page's field/editor (clipboard + real Ctrl+V, then an insertText fallback).
+- File tools for code work: `file_read` slices by line, `file_info` (size/lines/hash), `file_edit` (exact replacement, refuses ambiguous matches), `run_script` (run a .py file from the folder), `run_shell` (sh + toybox inside the folder, no root).
+- Files screen in the app: browse the agent's folder, view, hand-edit and save, share/save to the phone through a FileProvider.
+- Renamed to "AI agent" everywhere the user sees it. The package id stays com.instinct.assistant so the update installs over the old build and keeps settings, memory and files.
+- max_tokens per model message 2048 -> 4096, and the prompt now forbids retyping large text (extract to a file instead).
+
 ## Build order
 
 1. Import the WebView version (render 1c414f7), rename, get CI green on ARMv7 and an emulator smoke test.
@@ -71,7 +81,7 @@ Each step gets its own CI build and APK; nothing is released before it is checke
 ## Build log
 
 - Step 1: WebView base imported from render 1c414f7, applicationId com.instinct.assistant (installs beside older builds), CI with unit tests, ABI check and emulator smoke at 720x1480 (Android 10).
-- Step 2: tool registry (Tool interface, schemas, plan/terminate/ask_human/wait tools), configurable step budget (default 25, was fixed 10), stuck detection (nudge then stop), Stop button, confirm-before-irreversible-actions in the system prompt, app renamed AI Dopamine.
+- Step 2: tool registry (Tool interface, schemas, plan/terminate/ask_human/wait tools), configurable step budget (default 25, was fixed 10), stuck detection (nudge then stop), Stop button, confirm-before-irreversible-actions in the system prompt, app renamed AI agent (was AI Dopamine).
 - Step 3: WebView fixes. Popups (onCreateWindow, popup layer, close via window.close or tool), JS alert/confirm/prompt, HTTP auth, file chooser and permission requests handled and reported to the agent; page agent script injected into all frames at document start (cross-origin iframes through postMessage); numbered element refs with a fresh snapshot after every action; real MotionEvent taps and KeyEvents instead of script clicks; live browser panel in chat while a task runs. Instrumented emulator tests with local pages (popup login, cross-origin iframe, trusted-click-only button, select, alert).
 - Step 4: screenshot tool (WebView drawn to a bitmap, JPEG ~720 px wide, sent to a vision model; Settings toggle), ask_human_login (browser goes full screen, user logs in by hand, taps Done, agent continues in the same session; the WebView user agent no longer says wv), new launcher icon (adaptive, monochrome layer, PNG fallbacks mdpi to xxxhdpi, round and square).
 - Step 5: SQLite memory (facts, runs, steps) with remember/recall/forget tools and a profile summary in the system prompt (secrets refused); API key stored AES-GCM encrypted with an Android Keystore key (clear-key button); provider presets (NVIDIA NIM, OpenAI, OpenRouter, Groq); foreground service with Stop action and wake lock while a task runs.

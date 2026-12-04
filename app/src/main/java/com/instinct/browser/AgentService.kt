@@ -24,11 +24,11 @@ class AgentService : Service() {
         }
         stopRequested = false
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "AI Dopamine", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "AI agent", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, AgentService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CHANNEL)
-            .setContentTitle("AI Dopamine شغال")
+            .setContentTitle("AI agent شغال")
             .setContentText(intent?.getStringExtra("text") ?: "بنفذ مهمتك في المتصفح")
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setContentIntent(open)

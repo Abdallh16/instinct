@@ -6,7 +6,7 @@ import org.json.JSONObject
 object ChromeTools {
     fun register(registry: ToolRegistry) {
         fun svc(): ChromeAccessibilityService? = ChromeAccessibilityService.instance
-        val off = "Chrome mode is off: the accessibility service is not enabled. Ask the user to enable AI Dopamine in Settings > Accessibility, or use the browser_* tools."
+        val off = "Chrome mode is off: the accessibility service is not enabled. Ask the user to enable AI agent in Settings > Accessibility, or use the browser_* tools."
         fun t(name: String, desc: String, params: JSONObject, body: (ChromeAccessibilityService, JSONObject) -> String) =
             registry.register(FunctionTool(name, desc, params) { a -> ToolResult(svc()?.let { body(it, a) } ?: off) })
         val none = Schema.obj()
@@ -20,6 +20,6 @@ object ChromeTools {
             Schema.obj(emptyList(), "ref" to Schema.int())) { s, a -> s.enter(if (a.has("ref")) a.optInt("ref") else null) }
         t("chrome_scroll", "Scroll Chrome's page.", Schema.obj(listOf("direction"), "direction" to Schema.enum("up", "down"))) { s, a -> s.scroll(a.optString("direction") != "up") }
         t("chrome_back", "Press Back in Chrome.", none) { s, _ -> s.back() }
-        t("chrome_return_to_app", "Bring AI Dopamine back to the front.", none) { s, _ -> s.returnToApp(); "Returned to AI Dopamine." }
+        t("chrome_return_to_app", "Bring AI agent back to the front.", none) { s, _ -> s.returnToApp(); "Returned to AI agent." }
     }
 }

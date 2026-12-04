@@ -69,7 +69,7 @@ class ScheduleReceiver : BroadcastReceiver() {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("sched", "مهام مجدولة", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(ctx, 2, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
-        nm.notify(77, Notification.Builder(ctx, "sched").setContentTitle("AI Dopamine").setContentText("في مهمة مجدولة جاهزة. اضغط لتشغيلها.")
+        nm.notify(77, Notification.Builder(ctx, "sched").setContentTitle("AI agent").setContentText("في مهمة مجدولة جاهزة. اضغط لتشغيلها.")
             .setSmallIcon(android.R.drawable.ic_popup_sync).setContentIntent(open).setAutoCancel(true).build())
     }
 }

@@ -337,6 +337,9 @@ class MainActivity : Activity() {
             "chat" -> buildChat()
             "history" -> buildHistory()
             "tools" -> buildTools()
+            "files" -> buildFiles()
+            "file" -> buildFileView()
+            "edit" -> buildFileEdit()
             "settings" -> buildSettings()
             "takeover" -> buildTakeover()
             "agent" -> buildAgentTab()
@@ -370,7 +373,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildChat() {
-        root.addView(buildHeader("AI Dopamine", "مساعدك الذكي • المتصفح أداة من أدواته"))
+        root.addView(buildHeader("AI agent", "مساعدك الذكي • المتصفح أداة من أدواته"))
         statusLabel = text(if (busy) "بيفكر..." else "متصل وجاهز", 11f, muted, false)
         val statusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         statusRow.addView(statusLabel, LinearLayout.LayoutParams(0, -2, 1f))
@@ -400,7 +403,7 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(8), dp(8), dp(8))
         }
         composer = EditText(this).apply {
-            hint = "اكتب رسالتك إلى AI Dopamine..."
+            hint = "اكتب رسالتك إلى AI agent..."
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 15f
@@ -426,7 +429,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     if (busy) return@setOnClickListener
                     if (ChromeAccessibilityService.instance == null) {
-                        Toast.makeText(this@MainActivity, "فعّل خدمة AI Dopamine من إعدادات إمكانية الوصول الأول", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@MainActivity, "فعّل خدمة AI agent من إعدادات إمكانية الوصول الأول", Toast.LENGTH_LONG).show()
                         startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     } else { chromeTask = !chromeTask; text = if (chromeTask) "Chrome لهذه المهمة ✓" else "Chrome: لا"; setTextColor(if (chromeTask) accent else muted) }
                 }
@@ -452,7 +455,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(dp(12), dp(34), dp(12), dp(24))
             }
-            welcome.addView(text("أهلاً، أنا AI Dopamine", 23f, white, true).apply { gravity = Gravity.CENTER })
+            welcome.addView(text("أهلاً، أنا AI agent", 23f, white, true).apply { gravity = Gravity.CENTER })
             welcome.addView(text("اسألني أي حاجة، ولو احتجت أبحث على الويب هستخدم المتصفح كأداة.", 13f, muted, false).apply {
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(12), dp(8), 0)
@@ -494,7 +497,7 @@ class MainActivity : Activity() {
                 }
                 miniActions.addView(miniAction("⧉", "نسخ") {
                     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("AI Dopamine message", message.content))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("AI agent message", message.content))
                     Toast.makeText(this, "اتنسخ الكلام", Toast.LENGTH_SHORT).show()
                 })
                 if (message.role == "user") {
@@ -583,7 +586,7 @@ class MainActivity : Activity() {
         busy = true
         showScreen("chat")
         lastStatus = ""
-        statusLabel.text = "AI Dopamine بيفكر..."
+        statusLabel.text = "AI agent بيفكر..."
         sendButton.text = "■"
         val endpoint = prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1"
         val model = prefs.getString("model", "nvidia/nemotron-3.5-super-vl-120b-a12b") ?: "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -645,11 +648,15 @@ class MainActivity : Activity() {
     private fun buildRegistry(useChrome: Boolean, token: Int): ToolRegistry {
         val registry = ToolRegistry()
         val vision = prefs.getBoolean("vision", true)
-        BrowserTools.register(registry, vision) { browser }
+        BrowserTools.register(registry, vision, { browser }, { workspace },
+            { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) })
+        ClipboardTools.register(registry, workspace) { this }
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
         registry.register(python.tool())
+        registry.register(python.scriptTool(workspace))
+        registry.register(ShellTool.tool(workspace))
         ScheduleTools.register(registry, schedules, { armSchedules() }) { currentSession }
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking(it) }))
         registerMcp(registry, "الشات")
@@ -709,12 +716,16 @@ class MainActivity : Activity() {
     private fun buildSubRegistry(job: AgentJob): ToolRegistry {
         val registry = ToolRegistry()
         if (job.mode == "browser") {
-            BrowserTools.register(registry, prefs.getBoolean("vision", true)) { browser }
+            BrowserTools.register(registry, prefs.getBoolean("vision", true), { browser }, { workspace },
+                { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) })
+            ClipboardTools.register(registry, workspace) { this }
             registry.guard("browser_") { if (lease.acquire("job${job.id}")) null else "The agent browser is in use by ${lease.owner}. Wait a bit and retry, or finish with what you have." }
         }
         FileTools.register(registry, workspace, if (job.mode == "browser") ({ browser }) else null)
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking("وكيل #${job.id}: " + it) }))
         registry.register(python.tool())
+        registry.register(python.scriptTool(workspace))
+        registry.register(ShellTool.tool(workspace))
         registerMcp(registry, "وكيل #${job.id}")
         registry.register(PlanTool())
         MemoryTools.register(registry, memory)
@@ -736,7 +747,7 @@ class MainActivity : Activity() {
         try { AgentService.start(this, "محتاج ردك: " + question.take(50)) } catch (_: Exception) { }
         runOnUiThread {
             val input = EditText(this).apply { hint = "اكتب ردك"; if (confirmOnly) visibility = View.GONE }
-            val builder = AlertDialog.Builder(this).setTitle("AI Dopamine يسأل").setMessage(question).setCancelable(false)
+            val builder = AlertDialog.Builder(this).setTitle("AI agent يسأل").setMessage(question).setCancelable(false)
             if (!confirmOnly) builder.setView(input)
             builder.setPositiveButton(if (confirmOnly) "موافق" else "إرسال") { _, _ ->
                 answer = if (confirmOnly) "yes (approved)" else input.text.toString().ifBlank { "(empty)" }; latch.countDown() }
@@ -820,10 +831,8 @@ class MainActivity : Activity() {
         }.apply { setPadding(dp(10), dp(7), dp(10), dp(7)); textSize = 11f }
         val modeParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(5); marginEnd = dp(5) }
         controls.addView(modeButton, modeParams)
-        controls.addView(pillButton("رجوع للشات") { showScreen("chat") }.apply {
-            setPadding(dp(9), dp(7), dp(9), dp(7)); textSize = 11f
-        })
-        controls.addView(pillButton("صفحة الوكيل") { openAgentPageInTools() }.apply { setPadding(dp(9), dp(7), dp(9), dp(7)); textSize = 11f })
+        controls.addView(pillButton("صفحة الوكيل") { openAgentPageInTools() }.apply { setPadding(dp(8), dp(7), dp(8), dp(7)); textSize = 11f })
+        controls.addView(pillButton("📁 الملفات") { showScreen("files") }.apply { setPadding(dp(8), dp(7), dp(8), dp(7)); textSize = 11f })
         top.addView(controls)
         val agentUrl = text("", 10f, muted, false).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
         agentUrl.text = "الوكيل على: " + browser.currentUrl().ifBlank { "لا شيء" }
@@ -834,8 +843,135 @@ class MainActivity : Activity() {
         if (userView.url.isNullOrBlank()) userBrowser.navigate(BrowserUrlPolicy.HOME)
     }
 
+    // ---- files: what the agent made, visible and editable by the user --------------------------
+
+    private var filesPath = ""
+    private var fileViewPath = ""
+
+    private fun humanSize(n: Long): String = when {
+        n >= 1024 * 1024 -> String.format("%.1f MB", n / 1048576.0)
+        n >= 1024 -> String.format("%.1f KB", n / 1024.0)
+        else -> "$n B"
+    }
+
+    private fun mimeOf(f: java.io.File): String = when (f.extension.lowercase()) {
+        "json" -> "application/json"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "pdf" -> "application/pdf"
+        else -> "text/plain"
+    }
+
+    private fun shareFile(f: java.io.File) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "com.instinct.assistant.files", f)
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType(mimeOf(f)).putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(android.content.Intent.createChooser(send, "مشاركة ${f.name}"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "مش قادر أشارك الملف: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun buildFiles() {
+        root.addView(buildHeader("الملفات", "مجلد الوكيل • اضغط ملف لعرضه، واضغط مطولاً للخيارات"))
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(pillButton("‹ فوق") {
+            filesPath = if (filesPath.contains('/')) filesPath.substringBeforeLast('/') else ""
+            showScreen("files")
+        }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+        bar.addView(pillButton("الأدوات") { showScreen("tools") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+        bar.addView(pillButton("الشات") { showScreen("chat") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+        root.addView(bar)
+        root.addView(text("/" + filesPath, 11f, muted, false).apply { setPadding(0, dp(6), 0, dp(6)) })
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(col)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val dir = workspace.resolve(filesPath.ifBlank { "." })
+        if (dir == null || !dir.isDirectory) { col.addView(text("المجلد غير موجود.", 13f, muted, false)); return }
+        val items = (dir.listFiles() ?: emptyArray()).sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+        if (items.isEmpty()) col.addView(text("(فاضي) الوكيل لسه ماعملش ملفات هنا.", 13f, muted, false))
+        for (f in items) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(11), dp(12), dp(11)); background = rounded(panel, 13)
+            }
+            row.addView(text((if (f.isDirectory) "📁 " else "📄 ") + f.name, 13f, white, false), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(text(if (f.isDirectory) "" else humanSize(f.length()), 11f, muted, false))
+            row.setOnClickListener {
+                if (f.isDirectory) { filesPath = workspace.rel(f); showScreen("files") }
+                else { fileViewPath = workspace.rel(f); showScreen("file") }
+            }
+            row.setOnLongClickListener {
+                AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("مشاركة / حفظ على الموبايل", "نسخ المحتوى", "حذف")) { _, which ->
+                    when (which) {
+                        0 -> shareFile(f)
+                        1 -> {
+                            if (f.length() > 500_000) Toast.makeText(this, "الملف كبير للنسخ", Toast.LENGTH_SHORT).show()
+                            else {
+                                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(f.name, f.readText()))
+                                Toast.makeText(this, "اتنسخ", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        2 -> AlertDialog.Builder(this).setMessage("أحذف ${f.name}؟").setPositiveButton("احذف") { _, _ ->
+                            workspace.delete(workspace.rel(f)); showScreen("files")
+                        }.setNegativeButton("لا", null).show()
+                    }
+                }.show(); true
+            }
+            col.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+        }
+    }
+
+    private fun buildFileView() {
+        val f = workspace.resolve(fileViewPath)
+        root.addView(buildHeader(fileViewPath.substringAfterLast('/'), if (f != null && f.isFile) humanSize(f.length()) else null))
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(pillButton("‹ الملفات") { showScreen("files") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+        if (f != null && f.isFile) {
+            bar.addView(pillButton("تحرير") { showScreen("edit") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+            bar.addView(pillButton("مشاركة") { shareFile(f) }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+        }
+        root.addView(bar)
+        val scroll = ScrollView(this)
+        val body = text("", 11f, white, false).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(panel, 12)
+            text = when {
+                f == null || !f.isFile -> "الملف مش موجود"
+                f.length() > 400_000 -> "(الملف كبير: ${humanSize(f.length())}) افتحه في المحرر أو شاركه"
+                else -> f.readText()
+            }
+        }
+        scroll.addView(body)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun buildFileEdit() {
+        val f = workspace.resolve(fileViewPath)
+        root.addView(buildHeader("تحرير " + fileViewPath.substringAfterLast('/'), "التعديل بيتحفظ في ملف الوكيل فوراً"))
+        val box = EditText(this).apply {
+            setText(if (f != null && f.isFile && f.length() < 400_000) f.readText() else "")
+            setTextColor(white); setBackgroundColor(panel); textSize = 11f; typeface = Typeface.MONOSPACE
+            gravity = Gravity.TOP or Gravity.START; setPadding(dp(8), dp(8), dp(8), dp(8)); isSingleLine = false
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(pillButton("حفظ") {
+            Toast.makeText(this, workspace.write(fileViewPath, box.text.toString(), false), Toast.LENGTH_LONG).show()
+            showScreen("file")
+        }.apply { background = rounded(accent, 14) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        row.addView(pillButton("إلغاء") { showScreen("file") }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(row)
+        root.addView(box, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+    }
+
     private fun buildTakeover() {
-        root.addView(text("AI Dopamine محتاج مساعدتك", 17f, white, true).apply { setPadding(0, dp(4), 0, dp(4)) })
+        root.addView(text("AI agent محتاج مساعدتك", 17f, white, true).apply { setPadding(0, dp(4), 0, dp(4)) })
         root.addView(text(takeoverWhy.ifBlank { "سجّل الدخول في الصفحة، وبعدها اضغط تم." }, 13f, muted, false).apply { setPadding(0, 0, 0, dp(8)) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(pillButton("تم، كمّل") { takeoverOk = true; takeoverLatch?.countDown() }.apply { background = rounded(accent, 14) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
@@ -887,7 +1023,7 @@ class MainActivity : Activity() {
         }
         form.addView(visionBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         form.addView(text("التحكم في Chrome الحقيقي (إمكانية الوصول)", 13f, muted, true))
-        form.addView(text("لما تفعّله، AI Dopamine يقدر يقرأ شاشة Chrome فقط ويضغط ويكتب ويمرر بناءً على طلبك، علشان يستخدم حساباتك المسجلة. كلمات السر والأكواد وبيانات البطاقات بتتخفى ومش بيكتبها. تقدر توقفه من زر الإيقاف أو من إعدادات إمكانية الوصول في أي وقت.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(6)) })
+        form.addView(text("لما تفعّله، AI agent يقدر يقرأ شاشة Chrome فقط ويضغط ويكتب ويمرر بناءً على طلبك، علشان يستخدم حساباتك المسجلة. كلمات السر والأكواد وبيانات البطاقات بتتخفى ومش بيكتبها. تقدر توقفه من زر الإيقاف أو من إعدادات إمكانية الوصول في أي وقت.", 11f, muted, false).apply { setPadding(0, 0, 0, dp(6)) })
         val chromeStatus = text("", 12f, muted, false)
         fun refreshChrome() { chromeStatus.text = if (ChromeAccessibilityService.instance != null) "الخدمة: مفعّلة ✓" else "الخدمة: غير مفعّلة (فعّلها من إعدادات إمكانية الوصول)" }
         refreshChrome()

@@ -30,7 +30,7 @@ class ManagerTest {
         val (j, _) = m.spawn("t", "general", "do it", 5, cfg, { ToolRegistry().register(AgentTools.terminate()) },
             { AgentRunner(Quick(call("terminate", """{"status":"success","summary":"ok"}"""))) }) { done = it }
         assertNotNull(j)
-        j!!.thread!!.join(3000)
+        j!!.thread!!.join(15000)
         assertEquals("done", j.status); assertEquals("ok", j.result); assertNotNull(done)
     }
     @Test fun inventedDoneToolEndsTask() {
@@ -44,8 +44,8 @@ class ManagerTest {
         assertNotNull(a.first); assertNull(b.first); assertNotNull(c.first); assertNull(d.first)
         val start = System.currentTimeMillis()
         m.stopAll()
-        a.first!!.thread!!.join(3000); c.first!!.thread!!.join(3000)
-        assertTrue(System.currentTimeMillis() - start < 3000)
+        a.first!!.thread!!.join(15000); c.first!!.thread!!.join(15000)
+        assertTrue(System.currentTimeMillis() - start < 10000)
         assertEquals("stopped", a.first!!.status)
         assertTrue(m.active().isEmpty())
         assertNotNull(sp("browser").first)

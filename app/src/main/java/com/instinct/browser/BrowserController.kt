@@ -85,7 +85,14 @@ class BrowserController(
         }
         view.setDownloadListener { url, ua, disposition, mime, _ ->
             val ws = workspace
-            if (ws == null || !(url.startsWith("http://") || url.startsWith("https://"))) { note("download blocked") }
+            if (ws != null && url.startsWith("blob:")) {
+                // Pages that build a file in memory export it as a blob: URL, which OkHttp cannot fetch.
+                // Read the blob through the page itself and save it as text.
+                Thread {
+                    val saved = saveBlob(ws, url, URLUtil.guessFileName(url, disposition, mime))
+                    note(saved)
+                }.start()
+            } else if (ws == null || !(url.startsWith("http://") || url.startsWith("https://"))) { note("download blocked") }
             else Thread {
                 try {
                     val cookie = CookieManager.getInstance().getCookie(url).orEmpty()
@@ -367,9 +374,125 @@ class BrowserController(
         return "Scrolled $direction." + drainEvents() + "\n" + snapshot()
     }
 
-    fun readPageBlocking(timeoutSeconds: Long = 35): String {
+    // ---- large text: extract to a file, never through the model ---------------------------------
+
+    /** One chunk of an element's text. ref/selector null means "the biggest code-like block on the page". */
+    fun extractChunk(ref: Int?, selector: String?, mode: String, offset: Int, max: Int): JSONObject {
+        val a = JSONObject().put("offset", offset).put("max", max)
+        if (ref != null) a.put("ref", ref)
+        if (!selector.isNullOrBlank()) a.put("selector", selector)
+        if (mode.isNotBlank()) a.put("mode", mode)
+        return runOp("extract", a, 12000)
+    }
+
+    /** Reads a blob: URL the page created, in chunks (the download listener cannot fetch these). */
+    private fun blobChunk(url: String, offset: Int, max: Int): JSONObject =
+        runOp("blobtext", JSONObject().put("url", url).put("offset", offset).put("max", max), 12000)
+
+    private fun saveBlob(ws: Workspace, url: String, name: String): String {
+        val target = ws.uniqueTarget("downloads", name) ?: return "blob download refused: bad folder"
+        target.parentFile?.mkdirs()
+        var off = 0
+        var total = -1
+        try {
+            while (off < MAX_EXTRACT) {
+                val r = blobChunk(url, off, CHUNK)
+                if (!r.optBoolean("ok")) return if (off == 0) "blob download failed: ${r.optString("err")}" else "blob saved partly (${target.length()} bytes): ${r.optString("err")}"
+                val t = r.optString("text")
+                if (t.isEmpty()) break
+                target.appendText(t)
+                off += t.length
+                total = r.optInt("total", off)
+                if (off >= total) break
+            }
+        } catch (e: Exception) { return "blob download failed: ${e.javaClass.simpleName}: ${e.message}" }
+        return "downloaded (page blob): ${ws.rel(target)} ($off chars)"
+    }
+
+    /**
+     * Copies an element's text (or the page's biggest text block) straight into a workspace file.
+     * The model never has to retype it, so size is not limited by the model's output budget.
+     */
+    fun extractToFile(ws: Workspace, path: String, ref: Int?, selector: String?, mode: String, append: Boolean): String {
+        val f = ws.resolve(path) ?: return "Refused: path is outside the app folder."
+        if (f == ws.resolve(".")) return "Refused: that path is the folder itself."
+        f.parentFile?.mkdirs()
+        if (!append) f.writeText("")
+        var off = 0
+        var total = -1
+        var lines = 0
+        var how = "auto"
+        var tag = ""
+        while (off < MAX_EXTRACT) {
+            val r = extractChunk(ref, selector, mode, off, CHUNK)
+            if (!r.optBoolean("ok")) {
+                val err = r.optString("err")
+                return if (off == 0) "Extract failed: $err" else "Saved $off chars into ${ws.rel(f)}, then stopped: $err"
+            }
+            how = r.optString("how", how); tag = r.optString("tag", tag); lines = r.optInt("lines", 0)
+            val t = r.optString("text")
+            if (t.isEmpty()) break
+            f.appendText(t)
+            off += t.length
+            total = r.optInt("total", off)
+            if (off >= total) break
+        }
+        if (off == 0) return "Nothing to extract: the page has no readable text there."
+        val text = f.readText()
+        val head = text.take(600)
+        val tail = if (text.length > 1200) text.takeLast(300) else ""
+        return buildString {
+            append("Extracted ").append(off).append(" of ").append(total).append(" chars (")
+            append(lines).append(" lines) from <").append(tag.lowercase()).append("> into ").append(ws.rel(f))
+            append(" [").append(how).append("].")
+            if (total > off) append(" Stopped at the 4MB cap.")
+            append("\nFirst lines:\n").append(head)
+            if (tail.isNotEmpty()) append("\n...\nLast lines:\n").append(tail)
+            append("\nRead it in slices with file_read(path, offset_line, limit_lines), or process it with execute_python.")
+        }
+    }
+
+    /** Pastes a large text into an editable element: clipboard + a real Ctrl+V, falling back to insertText. */
+    fun pasteInto(ref: Int, text: String, clipboard: ((String) -> Boolean)?): String {
+        val before = runOp("act", JSONObject().put("ref", ref).put("op", "getvalue"), 5000)
+        if (!before.optBoolean("ok")) return refError(before)
+        val beforeLen = before.optString("value").length
+        if (clipboard != null && clipboard(text)) {
+            runOp("act", JSONObject().put("ref", ref).put("op", "focus"), 5000)
+            sendPasteKey()
+            Thread.sleep(350)
+            val after = runOp("act", JSONObject().put("ref", ref).put("op", "getvalue"), 5000)
+            if (after.optBoolean("ok") && after.optString("value").length > beforeLen) {
+                return "Pasted ${text.length} chars into [$ref] with a real paste. Field now holds ${after.optString("value").length} chars.\n" + snapshot()
+            }
+        }
+        val r = runOp("act", JSONObject().put("ref", ref).put("op", "paste").put("val", text), 20000)
+        if (!r.optBoolean("ok")) return refError(r)
+        return "Inserted ${r.optInt("inserted")} chars into [$ref] by script (the page's editor may need a key event). Field now holds ${r.optInt("length")} chars.\n" + snapshot()
+    }
+
+    /** Finds interactive elements whose label contains [query] and returns them as a fresh numbered list. */
+    fun findText(query: String, limit: Int = 12): String {
+        val j = runOp("find", JSONObject().put("q", query).put("limit", limit), 10000)
+        if (!j.optBoolean("ok")) return "Find failed: ${j.optString("err")}"
+        val items = j.optJSONArray("items")
+        val sb = StringBuilder()
+        sb.append("Matches for \"").append(query).append("\": ").append(items?.length() ?: 0).append(" of ").append(j.optInt("totalItems")).append(" elements on the page.\n")
+        if (items == null || items.length() == 0) sb.append("Nothing matched. Try a shorter word, scroll, or use browser_snapshot.")
+        else for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            sb.append('[').append(it.optInt("n")).append("] ").append(it.optString("role")).append(" \"").append(it.optString("label")).append("\"\n")
+        }
+        return sb.toString()
+    }
+
+    fun readPageBlocking(timeoutSeconds: Long = 35, offset: Int = 0, maxChars: Int = 18000): String {
         waitIdle(timeoutSeconds * 1000 / 4)
-        return executeJavaScript("(function(){return document.body?document.body.innerText:'';})()", timeoutSeconds).take(18000)
+        val all = executeJavaScript("(function(){return document.body?document.body.innerText:'';})()", timeoutSeconds)
+        val from = offset.coerceIn(0, maxOf(all.length - 1, 0))
+        val slice = all.substring(from, minOf(all.length, from + maxChars.coerceIn(1000, 60000)))
+        val head = if (all.length > from + slice.length) "\n[cut at $from+${slice.length} of ${all.length} chars; call again with offset=${from + slice.length}]" else ""
+        return slice + head
     }
 
     private fun refError(r: JSONObject): String {
@@ -449,7 +572,24 @@ class BrowserController(
         return done.await(5, TimeUnit.SECONDS)
     }
 
+    private fun sendPasteKey() {
+        val view = active()
+        val done = CountDownLatch(1)
+        ui.post {
+            val t = SystemClock.uptimeMillis()
+            val meta = android.view.KeyEvent.META_CTRL_ON
+            view.dispatchKeyEvent(android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_V, 0, meta))
+            view.dispatchKeyEvent(android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_V, 0, meta))
+            done.countDown()
+        }
+        done.await(2, TimeUnit.SECONDS)
+    }
+
     companion object {
+        /** Chars per extraction round-trip: small enough for a weak phone, large enough to be quick. */
+        const val CHUNK = 16000
+        /** Hard cap for one extract-to-file call. */
+        const val MAX_EXTRACT = 4_000_000
         const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         fun formatSnapshot(j: JSONObject, popups: Int): String {

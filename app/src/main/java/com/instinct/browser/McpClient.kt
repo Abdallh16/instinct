@@ -68,7 +68,7 @@ class McpClient(
     fun connect() {
         if (ready) return
         rpc("initialize", JSONObject().put("protocolVersion", PROTOCOL).put("capabilities", JSONObject())
-            .put("clientInfo", JSONObject().put("name", "AI Dopamine").put("version", "0.6")))
+            .put("clientInfo", JSONObject().put("name", "AI agent").put("version", "0.6")))
         ready = true
         try { rpc("notifications/initialized", null, expectReply = false) } catch (_: Exception) { }
     }

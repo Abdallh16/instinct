@@ -82,6 +82,23 @@ class PythonRunner(context: Context) {
         catch (e: Exception) { kill(); "Python error: ${e.javaClass.simpleName}: ${e.message}" }
     }
 
+    /** Runs a .py file from the app folder as a script, with argv, so code can live in a file instead of a message. */
+    fun runFile(ws: Workspace, path: String, args: String, timeoutSec: Int): String {
+        val f = ws.resolve(path) ?: return "Refused: path is outside the app folder."
+        if (!f.isFile) return "Not a file: $path"
+        if (f.length() > 1_000_000) return "Script is too large (${f.length()} bytes)."
+        val argv = args.split(' ').filter { it.isNotBlank() }.joinToString(", ") { JSONObject.quote(it) }
+        val code = "import sys\nsys.argv = [" + JSONObject.quote(ws.rel(f)) + (if (argv.isNotEmpty()) ", " + argv else "") + "]\n" + f.readText()
+        return run(code, timeoutSec)
+    }
+
+    fun scriptTool(ws: Workspace) = FunctionTool("run_script",
+        "Run a Python file from the app folder (standard library only, no network, no subprocess). The working folder is the app folder, so the script can read and write your other files. Use this to keep code in a file and run it, instead of pasting it into execute_python.",
+        Schema.obj(listOf("path"), "path" to Schema.str("script file, e.g. code/main.py"), "args" to Schema.str("space separated arguments (optional)"),
+            "timeout_sec" to Schema.int("default 30, max 60"))) { a ->
+        ToolResult(runFile(ws, a.optString("path"), a.optString("args"), a.optInt("timeout_sec", 30).coerceIn(1, 60)))
+    }
+
     fun tool() = FunctionTool("execute_python",
         "Run a Python 3.11 script (standard library only, no pip, no network, no subprocess). The working folder is the app's private folder, so you can read and write files created with file_write. Use print() to return results. Good for calculations, text/CSV/JSON processing and generating files. Max 60s.",
         Schema.obj(listOf("code"), "code" to Schema.str("the script"), "timeout_sec" to Schema.int("default 20, max 60"))) { a ->

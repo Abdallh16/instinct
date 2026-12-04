@@ -38,6 +38,52 @@ class Workspace(val root: File, private val maxFileBytes: Long = 25L * 1024 * 10
         return if (t.length > maxChars) t.take(maxChars) + "\n...[cut, ${t.length} chars total]" else t
     }
 
+    /** Size, line count and a short hash, so the agent can see what it has without reading it. */
+    fun info(path: String): String {
+        val f = resolve(path) ?: return "Refused: path is outside the app folder."
+        if (!f.exists()) return "Not found: $path"
+        if (f.isDirectory) return "${rel(f)} is a folder. " + (f.listFiles()?.size ?: 0) + " items."
+        val bytes = f.length()
+        if (bytes > 4_000_000) return "${rel(f)}: $bytes bytes (too large to analyse here)"
+        val t = f.readText()
+        val lines = if (t.isEmpty()) 0 else t.count { it == '\n' } + (if (t.endsWith("\n")) 0 else 1)
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
+        return "${rel(f)}: $bytes bytes, $lines lines, ${t.length} chars, sha256:$sha\nfirst: ${t.lineSequence().firstOrNull()?.take(120).orEmpty()}"
+    }
+
+    /** Reads a slice by line, so a large file can be inspected without blowing up the model's context. */
+    fun readLines(path: String, fromLine: Int, lines: Int, maxChars: Int = 20000): String {
+        val f = resolve(path) ?: return "Refused: path is outside the app folder."
+        if (!f.isFile) return "Not a file: $path"
+        if (f.length() > 4_000_000) return "File is too large to read as text (${f.length()} bytes). Use execute_python or file_read with a slice of a smaller file."
+        val all = f.readText().split('\n')
+        val total = all.size
+        val start = (fromLine - 1).coerceIn(0, maxOf(total - 1, 0))
+        val count = if (lines <= 0) total - start else lines.coerceIn(1, 2000)
+        val slice = all.subList(start, minOf(total, start + count)).joinToString("\n")
+        val body = if (slice.length > maxChars) slice.take(maxChars) + "\n...[slice cut at $maxChars chars]" else slice
+        return "[${rel(f)} lines ${start + 1}-${minOf(total, start + count)} of $total]\n$body"
+    }
+
+    /** Exact-text replacement: the agent's way to edit code it already wrote without rewriting the file. */
+    fun edit(path: String, old: String, new: String, replaceAll: Boolean): String {
+        val f = resolve(path) ?: return "Refused: path is outside the app folder."
+        if (!f.isFile) return "Not a file: $path"
+        if (f.length() > 4_000_000) return "File is too large to edit this way (${f.length()} bytes)."
+        if (old.isEmpty()) return "Refused: 'old' is empty. Use file_write with append=true to add text."
+        val text = f.readText()
+        var index = text.indexOf(old)
+        if (index < 0) return "Not found in ${rel(f)}: ${old.take(80)}${if (old.length > 80) "..." else ""}. Read the file again and copy the exact text."
+        var count = 0
+        var at = index
+        while (at >= 0 && count < 1000) { count++; at = text.indexOf(old, at + old.length) }
+        if (count > 1 && !replaceAll) return "That text appears $count times in ${rel(f)}. Use a longer unique snippet, or pass all=true to replace every one."
+        val line = text.take(index).count { it == '\n' } + 1
+        val updated = if (replaceAll) text.replace(old, new) else text.replaceFirst(old, new)
+        f.writeText(updated)
+        return "Edited ${rel(f)}: replaced ${if (replaceAll) count else 1} occurrence(s) starting at line $line. File is now ${updated.length} chars."
+    }
+
     fun write(path: String, content: String, append: Boolean): String {
         val f = resolve(path) ?: return "Refused: path is outside the app folder."
         if (f == canonicalRoot || f.isDirectory) return "That path is a folder."
@@ -92,7 +138,17 @@ object FileTools {
         fun t(name: String, desc: String, params: JSONObject, body: (JSONObject) -> String) =
             registry.register(FunctionTool(name, desc, params) { a -> ToolResult(body(a)) })
         t("file_list", "List files and folders in the app's private folder (path relative to it; empty = top).", Schema.obj(emptyList(), "path" to Schema.str())) { a -> ws.list(a.optString("path")) }
-        t("file_read", "Read a text file from the app's private folder.", Schema.obj(listOf("path"), "path" to Schema.str())) { a -> ws.read(a.optString("path")) }
+        t("file_read", "Read a text file from the app's private folder. For long files pass offset_line (1-based) and limit_lines to read a slice.",
+            Schema.obj(listOf("path"), "path" to Schema.str(), "offset_line" to Schema.int("first line, 1-based"),
+                "limit_lines" to Schema.int("how many lines (default all)"))) { a ->
+            val off = a.optInt("offset_line", 1)
+            if (off <= 1 && !a.has("limit_lines")) ws.read(a.optString("path")) else ws.readLines(a.optString("path"), off, a.optInt("limit_lines", 0)) }
+        t("file_info", "Size, line count and hash of a file (or a folder listing), without reading the whole thing.",
+            Schema.obj(listOf("path"), "path" to Schema.str())) { a -> ws.info(a.optString("path")) }
+        t("file_edit", "Edit a file by exact text replacement (old -> new). Use for code changes instead of rewriting the whole file. Fails if 'old' is missing or not unique unless all=true.",
+            Schema.obj(listOf("path", "old", "new"), "path" to Schema.str(), "old" to Schema.str("exact text to replace"),
+                "new" to Schema.str("replacement text"), "all" to JSONObject().put("type", "boolean"))) { a ->
+            ws.edit(a.optString("path"), a.optString("old"), a.optString("new"), a.optBoolean("all", false)) }
         t("file_write", "Create or overwrite a text file (folders are created). append=true adds to the end. Use for notes, scripts, analysis, drafts.",
             Schema.obj(listOf("path", "content"), "path" to Schema.str(), "content" to Schema.str(), "append" to JSONObject().put("type", "boolean"))) { a ->
             ws.write(a.optString("path"), a.optString("content"), a.optBoolean("append", false)) }

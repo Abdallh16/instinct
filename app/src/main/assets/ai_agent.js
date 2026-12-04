@@ -1,4 +1,4 @@
-// AI Dopamine page agent. Injected at document start into EVERY frame (WebViewCompat.addDocumentStartJavaScript).
+// AI agent page agent. Injected at document start into EVERY frame (WebViewCompat.addDocumentStartJavaScript).
 // Frames talk to their parent with postMessage, so cross-origin iframes work. Results are polled by the app via window.__aiRes.
 (function () {
   if (window.__aiLoaded) return;
@@ -136,6 +136,19 @@
         el.value = opt.value; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
         return { ok: true, chosen: opt.text.trim() };
       }
+      if (op === 'paste') {
+        el.scrollIntoView({ block: 'center' }); el.focus();
+        var before = el.isContentEditable ? el.textContent : el.value;
+        var ok = false;
+        try { ok = document.execCommand('insertText', false, val); } catch (e) {}
+        if (!ok) {
+          if (el.isContentEditable) el.textContent = before + val; else setNative(el, before + val);
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        var after = el.isContentEditable ? el.textContent : el.value;
+        return { ok: true, inserted: after.length - before.length, length: after.length };
+      }
       if (op === 'getvalue') return { ok: true, value: el.isContentEditable ? el.textContent : el.value };
       return { ok: false, err: 'unknown op' };
     } catch (e) { return { ok: false, err: String(e) }; }
@@ -162,6 +175,90 @@
     else if (d.t === 'act') act(d.key, d.op, d.val).then(reply);
   });
 
+  // ---- large-text extraction ---------------------------------------------------------------
+  function textOf(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return el.value || '';
+    var t = el.innerText;
+    if (t === undefined || t === null) t = el.textContent || '';
+    return t;
+  }
+  function clsOf(el) {
+    var c = el.className;
+    if (c && c.baseVal !== undefined) c = c.baseVal;
+    return (c || '').toString().toLowerCase();
+  }
+  function codeScore(el) {
+    var t = el.tagName, c = clsOf(el), s = 0;
+    if (t === 'PRE' || t === 'TEXTAREA') s += 40;
+    if (t === 'CODE') s += 20;
+    if (c.indexOf('code') >= 0 || c.indexOf('highlight') >= 0 || c.indexOf('monaco') >= 0 || c.indexOf('ace_') >= 0 || c.indexOf('cm-') >= 0) s += 30;
+    if (c.indexOf('editor') >= 0) s += 15;
+    if (el.getAttribute('role') === 'textbox' || el.getAttribute('aria-multiline') === 'true') s += 10;
+    return s;
+  }
+  function pickTextEl() {
+    var best = null, bestScore = -1;
+    var els = document.querySelectorAll('pre,code,textarea,[class*=code],[class*=highlight],[class*=editor],[class*=monaco],[class*=ace_],[class*=cm-],[role=textbox],[aria-multiline=true],main,article');
+    for (var i = 0; i < els.length && i < 4000; i++) {
+      var el = els[i], len = textOf(el).length;
+      if (len < 20) continue;
+      var score = codeScore(el) * 1000 + Math.min(len, 1000000) / 1000;
+      if (score > bestScore) { bestScore = score; best = el; }
+    }
+    if (!best && document.body) best = document.body;
+    return best;
+  }
+  function extractLocal(args) {
+    var el = null, how = 'auto';
+    if (args.ref) {
+      var k = gmap[args.ref];
+      if (!k) return { ok: false, err: 'unknown ref ' + args.ref + ' (take a fresh snapshot first)' };
+      el = refs[k]; how = 'ref';
+    } else if (args.selector) {
+      try { el = document.querySelector(args.selector); } catch (e) { return { ok: false, err: 'bad selector' }; }
+      how = 'selector';
+    } else { el = pickTextEl(); }
+    if (!el) return { ok: false, err: 'nothing to extract on this page' };
+    var full = (args.mode === 'html') ? (el.outerHTML || '') : textOf(el);
+    var off = Math.max(0, args.offset || 0), max = Math.max(1000, Math.min(args.max || 16000, 60000));
+    return { ok: true, total: full.length, offset: off, text: full.slice(off, off + max), tag: el.tagName,
+      cls: clsOf(el).slice(0, 80), how: how, lines: full ? full.split('\n').length : 0, truncated: off + max < full.length };
+  }
+  function findLocal(query, limit) {
+    var q = (query || '').toLowerCase();
+    if (!q) return Promise.resolve({ ok: false, err: 'query is empty' });
+    return snapshotLocal().then(function (r) {
+      gmap = {};
+      var n = 1;
+      r.items.forEach(function (it) { it.n = n; gmap[n] = it.key; n++; });
+      var hits = [];
+      for (var i = 0; i < r.items.length && hits.length < (limit || 12); i++) {
+        var it = r.items[i];
+        if ((it.label || '').toLowerCase().indexOf(q) >= 0) hits.push(it);
+      }
+      var vv = window.visualViewport;
+      return { ok: true, url: location.href, title: document.title, items: hits, totalItems: r.items.length,
+        scrollY: Math.round(window.scrollY), docH: Math.round(document.documentElement.scrollHeight), vh: innerHeight,
+        vv: { w: vv ? vv.width : innerWidth, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 } };
+    });
+  }
+  function blobText(url, off, max) {
+    return fetch(url).then(function (r) { return r.text(); }).then(function (t) {
+      return { ok: true, total: t.length, offset: off, text: t.slice(off, off + max), truncated: off + max < t.length };
+    }).catch(function (e) { return { ok: false, err: 'blob read failed: ' + e }; });
+  }
+  // Remember blobs a page creates, so a blob: download can be read as text instead of being dropped.
+  window.__aiBlobs = {};
+  try {
+    var origCreate = URL.createObjectURL;
+    if (origCreate) URL.createObjectURL = function (b) {
+      var u = origCreate.call(URL, b);
+      try { window.__aiBlobs[u] = b; } catch (e) {}
+      return u;
+    };
+  } catch (e) {}
+
   // Entry point used by the app (top frame only).
   window.__ai = {
     run: function (id, op, argsJson) {
@@ -182,6 +279,12 @@
               text: trim(document.body ? document.body.innerText : '', 3500)
             });
           });
+        } else if (op === 'extract') {
+          done(extractLocal(args));
+        } else if (op === 'find') {
+          findLocal(args.q, args.limit).then(done).catch(function (e) { done({ ok: false, err: String(e) }); });
+        } else if (op === 'blobtext') {
+          blobText(args.url, Math.max(0, args.offset || 0), Math.max(1000, Math.min(args.max || 16000, 60000))).then(done).catch(function (e) { done({ ok: false, err: String(e) }); });
         } else if (op === 'act') {
           var key = gmap[args.ref];
           if (!key) { done({ ok: false, err: 'unknown ref ' + args.ref + ' (refs only exist for the latest snapshot)' }); return; }
