@@ -309,7 +309,11 @@ class MainActivity : Activity() {
                     statusLabel.text = (if (lastStatus.isBlank()) "بيفكر" else lastStatus) + " • ${secs}ث"
                 } else {
                     val n = manager.active().size
-                    statusLabel.text = if (n > 0) "$n وكيل شغال في الخلفية" else "متصل وجاهز"
+                    statusLabel.text = if (n > 0) "$n وكيل شغال في الخلفية • اضغط تشوفهم" else "متصل وجاهز"
+                    statusLabel.setOnClickListener(if (n > 0) { _ ->
+                        val j = manager.active().lastOrNull() ?: manager.list().lastOrNull()
+                        if (j != null) { selectedAgent = j.id; showScreen("agent") }
+                    } else null)
                 }
                 if (::canvasBtn.isInitialized) canvasBtn.visibility = if (lease.owner != null) View.VISIBLE else View.GONE
                 if (::tabStrip.isInitialized) fillTabs()
@@ -486,6 +490,8 @@ class MainActivity : Activity() {
                     setLineSpacing(dp(3).toFloat(), 1f)
                     setPadding(dp(14), dp(11), dp(14), dp(11))
                     background = rounded(if (message.role == "user") Color.rgb(76, 61, 119) else panel, 18)
+                    // Long-press to select a word or a range, then the system copy menu (was missing before).
+                    setTextIsSelectable(true)
                 }
                 val params = LinearLayout.LayoutParams(-2, -2)
                 params.width = (resources.displayMetrics.widthPixels * 0.82f).toInt()
@@ -661,6 +667,7 @@ class MainActivity : Activity() {
         registry.register(ShellTool.tool(workspace))
         ScheduleTools.register(registry, schedules, { armSchedules() }) { currentSession }
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking(it) }))
+        registerMcpAdmin(registry)
         registerMcp(registry, "الشات")
         ManagerTools.register(registry, manager) { title, mode, task, maxSteps -> spawnAgent(title, mode, task, maxSteps) }
         registry.register(PlanTool())
@@ -688,6 +695,50 @@ class MainActivity : Activity() {
 
     private val ORCHESTRATOR_NOTE = "ORCHESTRATOR ROLE: you are the chat the user talks to, and you manage sub-agents. Do quick tasks yourself. When there are 2 or more independent tasks, or a long task, start sub-agents with spawn_agent (at most 3 at once, 1 with the browser), each with a complete self-contained task, then tell the user what you started and STOP: results arrive in the chat by themselves. Do not poll them in a loop. Use list_agents/check_agent only when the user asks, message_agent to give a running agent new instructions, stop_agent to stop one. The user talks only to you. TOOL CHOICE: when an mcp_* tool (a configured MCP server) covers the task, prefer it over the browser: it is faster and more precise. Use web_request for HTTP APIs with a saved credential. Use the browser only for things that have no API/MCP. Save work products in the app folder with file_write."
 
+    /** Lets the chat agent add/list/remove MCP servers itself instead of sending the user to Settings. */
+    private fun registerMcpAdmin(registry: ToolRegistry) {
+        fun names(): List<String> = (prefs.getString("mcp_names", "") ?: "").split(",").filter { it.isNotBlank() }
+        fun saveNames(l: List<String>) = prefs.edit().putString("mcp_names", l.distinct().joinToString(",")).apply()
+        registry.register(FunctionTool("mcp_add_server",
+            "Add an MCP (Model Context Protocol) server so its tools become available to you. name: short id such as notion. url: the server's MCP endpoint (https). token: optional bearer token. Its tools appear as mcp_<name>__<tool> from the user's NEXT message, because the tool list is built at the start of every run.",
+            Schema.obj(listOf("name", "url"), "name" to Schema.str("short id, a-z 0-9 _ -"),
+                "url" to Schema.str("https MCP endpoint"), "token" to Schema.str("optional bearer token"))) { a ->
+            val n = a.optString("name").trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
+            val u = a.optString("url").trim()
+            val tok = a.optString("token").trim()
+            val bad = HttpPolicy.checkUrl(u)
+            when {
+                n.isEmpty() -> ToolResult("Error: name is required.")
+                bad != null -> ToolResult("Error: $bad")
+                else -> {
+                    secrets.save("mcp_$n", tok)
+                    prefs.edit().putString("mcp_url_$n", u).apply()
+                    saveNames(names() + n)
+                    val probe = try { "connected, ${McpClient(u, tok).listTools().size} tools" }
+                    catch (e: Exception) { "saved, but the connection test failed: ${e.message?.take(140)}" }
+                    ToolResult("MCP server '$n' saved ($u): $probe. Tell the user it is on, and that its tools show up from their next message.")
+                }
+            }
+        })
+        registry.register(FunctionTool("mcp_list_servers",
+            "List the configured MCP servers and test each one now.", Schema.obj()) { _ ->
+            val l = names()
+            if (l.isEmpty()) ToolResult("No MCP servers configured. Add one with mcp_add_server.")
+            else ToolResult(l.joinToString("\n") { n ->
+                val u = prefs.getString("mcp_url_$n", "") ?: ""
+                val r = try { "${McpClient(u, try { secrets.load("mcp_$n") } catch (_: Exception) { "" }).listTools().size} tools" }
+                catch (e: Exception) { "failed: ${e.message?.take(100)}" }
+                "- $n: $u -> $r"
+            })
+        })
+        registry.register(FunctionTool("mcp_remove_server", "Remove an MCP server by name.",
+            Schema.obj(listOf("name"), "name" to Schema.str())) { a ->
+            val n = a.optString("name").trim().lowercase()
+            if (n !in names()) ToolResult("No server named '$n'.")
+            else { secrets.save("mcp_$n", ""); prefs.edit().remove("mcp_url_$n").apply(); saveNames(names() - n); ToolResult("Removed '$n'.") }
+        })
+    }
+
     private fun spawnAgent(title: String, mode: String, task: String, maxSteps: Int): String {
         if (task.isBlank()) return "Error: task is required."
         val endpoint = prefs.getString("endpoint", "https://integrate.api.nvidia.com/v1") ?: "https://integrate.api.nvidia.com/v1"
@@ -713,7 +764,17 @@ class MainActivity : Activity() {
         }
         if (job == null) return msg
         try { AgentService.start(this, "وكلاء شغالين في الخلفية") } catch (_: Exception) { }
-        return "Started agent #${job.id} (${job.mode}, budget ${job.maxSteps} steps). It will report in the chat when done."
+        val startLine = "🚀 وكيل #${job.id} (${job.title}) بدأ: " + task.replace(Regex("\\s+"), " ").take(140)
+        runOnUiThread {
+            val list = sessions[sessionId]
+            if (list != null) {
+                val at = list.indexOfLast { it.role == "assistant" && it.content == "جاري التفكير..." }
+                if (at >= 0) list.add(at, ChatMessage("assistant", startLine)) else list.add(ChatMessage("assistant", startLine))
+                saveSessions()
+                if (screen == "chat" && currentSession == sessionId) showScreen("chat")
+            }
+        }
+        return "Started agent #${job.id} (${job.mode}, budget ${job.maxSteps} steps). The user can already see it in the chat; it reports there when done."
     }
 
     private fun buildSubRegistry(job: AgentJob): ToolRegistry {

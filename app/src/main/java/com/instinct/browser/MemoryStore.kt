@@ -100,7 +100,9 @@ object MemoryProfile {
         }
         if (recent.isNotEmpty()) {
             sb.append("Recent finished tasks (shared by all agents):\n")
-            for ((a, t, r) in recent) { val line = "- [$a] $t -> ${r.take(160)}\n"; if (sb.length + line.length > maxChars + 900) break; sb.append(line) }
+            // Only a short outcome is echoed: the model was copying its own previous final answer as style,
+            // which is how the same closing sentence came back every run.
+            for ((a, t, r) in recent) { val line = "- [$a] $t -> ${r.replace(Regex("\\s+"), " ").take(80)}\n"; if (sb.length + line.length > maxChars + 900) break; sb.append(line) }
         }
         return sb.toString().trimEnd()
     }

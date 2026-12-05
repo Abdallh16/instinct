@@ -41,27 +41,59 @@
     if (el.isContentEditable) return 'textbox';
     return r || 'clickable';
   }
+  // Collect matches through open shadow roots too: modern editors (and AI Studio) put their fields inside them.
+  function allMatches(sel, root, out, depth) {
+    if (depth > 5 || out.length > 4000) return;
+    var els = root.querySelectorAll(sel);
+    for (var i = 0; i < els.length; i++) out.push(els[i]);
+    var all = root.querySelectorAll('*');
+    var n = Math.min(all.length, 3000);
+    for (var j = 0; j < n; j++) {
+      var sr = all[j].shadowRoot;
+      if (sr) allMatches(sel, sr, out, depth + 1);
+    }
+  }
+  function usable(el) {
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) return false;
+    return true;
+  }
   function localItems() {
     refs = {}; nextId = 1;
-    var out = [], els = document.querySelectorAll(SEL), seen = [];
-    var t0 = Date.now(), cap = Math.min(els.length, 1500);
-    for (var i = 0; i < cap && out.length < 60; i++) {
-      if ((i & 31) === 31 && Date.now() - t0 > 700) break; // weak CPU / huge DOM: stop early with what we have
-      var el = els[i];
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-      var r = visRect(el); if (!r) continue;
-      var role = roleOf(el), label = labelOf(el);
-      if (role === 'clickable' && !label) continue;
-      var dup = false;
-      for (var k = 0; k < seen.length; k++) if (seen[k] !== el && seen[k].contains(el) && labelOf(seen[k]) === label) { dup = true; break; }
-      if (dup) continue;
+    var els = [];
+    allMatches(SEL, document, els, 0);
+    var t0 = Date.now(), cap = Math.min(els.length, 2000);
+    var editables = [], others = [], seen = [];
+    function push(el, role, label, r, off) {
+      for (var k = 0; k < seen.length; k++) if (seen[k] !== el && seen[k].contains(el) && labelOf(seen[k]) === label) return;
       seen.push(el);
-      var key = 'e' + (nextId++);
-      refs[key] = el;
-      var it = { key: key, role: role, label: label, rect: { x: r.left, y: r.top, w: r.width, h: r.height } };
+      var it = { role: role, label: label, rect: { x: r.left, y: r.top, w: r.width, h: r.height } };
+      if (off) it.off = true;
       if (role === 'textbox' || role === 'password' || role === 'select') it.value = role === 'password' ? (el.value ? '(filled)' : '') : trim(el.value || '', 60);
       if (role === 'checkbox' || role === 'radio') it.checked = !!el.checked;
-      out.push(it);
+      (role === 'textbox' || role === 'password' || role === 'select' || el.isContentEditable ? editables : others).push({ el: el, it: it });
+    }
+    for (var i = 0; i < cap; i++) {
+      if ((i & 31) === 31 && Date.now() - t0 > 900) break; // weak CPU / huge DOM: stop early with what we have
+      var el = els[i];
+      if (!usable(el)) continue;
+      var role = roleOf(el), label = labelOf(el);
+      if (role === 'clickable' && !label) continue;
+      var r = el.getBoundingClientRect();
+      push(el, role, label, r, r.bottom < 0 || r.top > innerHeight);
+    }
+    // Fields first: a prompt box below the fold must never be crowded out by page links.
+    var chosen = editables.slice(0, 25).concat(others.slice(0, Math.max(20, 80 - Math.min(25, editables.length))));
+    var out = [];
+    for (var c = 0; c < chosen.length; c++) {
+      var key = 'e' + (nextId++);
+      refs[key] = chosen[c].el;
+      var item = chosen[c].it;
+      item.key = key;
+      out.push(item);
     }
     return out;
   }
@@ -119,12 +151,33 @@
       if (op === 'focus') { el.focus(); return { ok: true }; }
       if (op === 'settext') {
         el.scrollIntoView({ block: 'center' }); el.focus();
-        if (el.isContentEditable) { el.textContent = val; }
-        else { setNative(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); setNative(el, val); }
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        var cur = el.isContentEditable ? el.textContent : el.value;
-        return { ok: true, matches: cur === val };
+        var target = el;
+        var inner = el.querySelector && el.querySelector('textarea,[contenteditable=""],[contenteditable=true]');
+        var cur = '';
+        function apply(node) {
+          if (node.isContentEditable) {
+            node.focus();
+            try {
+              var sel = window.getSelection(), range = document.createRange();
+              range.selectNodeContents(node); sel.removeAllRanges(); sel.addRange(range);
+              document.execCommand('insertText', false, val);
+            } catch (e) {}
+            var got = (node.innerText || '').trim();
+            if (got !== val.trim()) {
+              node.textContent = val;
+              node.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
+            }
+          } else {
+            setNative(node, ''); node.dispatchEvent(new Event('input', { bubbles: true }));
+            setNative(node, val);
+            node.dispatchEvent(new InputEvent('input', { bubbles: true, data: val, inputType: 'insertText' }));
+            node.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return node.isContentEditable ? (node.innerText || '') : (node.value || '');
+        }
+        cur = apply(target);
+        if (cur.trim() !== val.trim() && inner && inner !== target) { target = inner; cur = apply(inner); }
+        return { ok: true, matches: cur.trim() === val.trim(), used: target.tagName };
       }
       if (op === 'clear') { if (el.isContentEditable) el.textContent = ''; else setNative(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); return { ok: true }; }
       if (op === 'select') {
