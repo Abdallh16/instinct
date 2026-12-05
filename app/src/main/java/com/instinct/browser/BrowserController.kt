@@ -313,7 +313,22 @@ class BrowserController(
     fun snapshot(): String {
         val j = snapshotJson()
         if (!j.optBoolean("ok")) return "Snapshot unavailable: ${j.optString("err")}"
-        return formatSnapshot(j, popupCount())
+        return signInNote() + formatSnapshot(j, popupCount())
+    }
+
+    /**
+     * Google refuses its own sign-in page inside an app's built-in browser (policy, error disallowed_useragent).
+     * Detect that page and say what to do, so the agent does not click the same button in a loop.
+     */
+    private fun signInNote(): String {
+        if (!currentUrl().contains("accounts.google.com")) return ""
+        val t = try { executeJavaScript("(function(){return document.body?document.body.innerText.slice(0,4000):''})()", 5) } catch (_: Exception) { return "" }.orEmpty().lowercase()
+        val blocked = t.contains("couldn't sign you in") || t.contains("could not sign you in") || t.contains("may not be secure") ||
+            t.contains("disallowed_useragent") || t.contains("this browser or app") || t.contains("لم يتم تسجيل الدخول")
+        if (!blocked) return ""
+        return "GOOGLE SIGN-IN IS BLOCKED HERE: Google refuses its sign-in page inside an app's built-in browser (Google's policy, not an app bug). " +
+            "Stop retrying it. Tell the user plainly, and offer: (1) turn on the Chrome chip in the chat (Chrome لهذه المهمة) so the agent drives the real Chrome app where his Google session works, " +
+            "(2) or he taps the Google button himself (ask_human_login), (3) or use an API key / access token for that site instead.\n"
     }
 
     /** Cheap fingerprint of what a click could change: url, title, text size, scroll, focus, checked/expanded counts. */

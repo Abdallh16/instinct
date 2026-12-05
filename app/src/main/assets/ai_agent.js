@@ -5,7 +5,7 @@
   window.__aiLoaded = true;
   var refs = {}, nextId = 1, frames = [], pending = {}, gmap = {};
   window.__aiRes = window.__aiRes || {};
-  var SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  var SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,iframe[src],[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
 
   function visRect(el) {
     var r = el.getBoundingClientRect();
@@ -81,6 +81,15 @@
       var el = els[i];
       if (!usable(el)) continue;
       var role = roleOf(el), label = labelOf(el);
+      if (el.tagName === 'IFRAME') {
+        // A cross-origin frame (Google's sign-in button lives in one) cannot be read or scripted from here,
+        // but it can still be tapped, so it is listed as a frame with its source host.
+        var src = el.getAttribute('src') || '';
+        var host = '';
+        try { host = new URL(src, location.href).host; } catch (e) { host = src.slice(0, 40); }
+        label = ((el.getAttribute('title') || '') + (host ? ' [' + host + ']' : '')).trim() || 'embedded frame';
+        role = 'frame';
+      }
       if (role === 'clickable' && !label) continue;
       var r = el.getBoundingClientRect();
       push(el, role, label, r, r.bottom < 0 || r.top > innerHeight);
