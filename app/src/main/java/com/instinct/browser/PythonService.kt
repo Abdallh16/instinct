@@ -28,7 +28,7 @@ class PythonService : Service() {
                         val code = msg.data.getString("code").orEmpty()
                         val out = try {
                             if (!Python.isStarted()) Python.start(AndroidPlatform(this@PythonService))
-                            val root = File(filesDir, "workspace").absolutePath
+                            val root = msg.data.getString("root").orEmpty().ifBlank { File(filesDir, "workspace").absolutePath }
                             Python.getInstance().getModule("sandbox").callAttr("run", code, root).toString()
                         } catch (e: Throwable) { """{"ok":false,"stdout":"","stderr":${org.json.JSONObject.quote("Python failed to start: " + e.javaClass.simpleName + ": " + e.message)}}""" }
                         reply(msg, Message.obtain(null, MSG_RESULT).apply { data = Bundle().apply { putString("json", out) } })

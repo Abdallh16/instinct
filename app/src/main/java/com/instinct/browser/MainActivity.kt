@@ -726,14 +726,13 @@ class MainActivity : Activity() {
     private fun buildRegistry(useChrome: Boolean, token: Int): ToolRegistry {
         val registry = ToolRegistry()
         val vision = prefs.getBoolean("vision", true)
-        BrowserTools.register(registry, vision, { browser }, { workspace },
-            { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) },
-            { ClipboardTools.Scope(this) })
+        BrowserTools.register(registry, vision, { browser }, { workspace })
         ClipboardTools.register(registry, workspace, { this }) { confirmBlocking(it) }
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) { workspace } }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
         registry.register(python.tool())
+        python.rootPath = workspace.root.absolutePath
         registry.register(python.scriptTool(workspace))
         registry.register(ShellTool.tool(workspace))
         ScheduleTools.register(registry, schedules, { armSchedules() }) { currentSession }
@@ -889,15 +888,14 @@ class MainActivity : Activity() {
     private fun buildSubRegistry(job: AgentJob): ToolRegistry {
         val registry = ToolRegistry()
         if (job.mode == "browser") {
-            BrowserTools.register(registry, prefs.getBoolean("vision", true), { browser }, { workspace },
-                { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) },
-                { ClipboardTools.Scope(this) })
+            BrowserTools.register(registry, prefs.getBoolean("vision", true), { browser }, { workspace })
             ClipboardTools.register(registry, workspace, { this }) { confirmBlocking("وكيل #${job.id}: " + it) }
             registry.guard("browser_") { if (lease.acquire("job${job.id}")) null else "The agent browser is in use by ${lease.owner}. Wait a bit and retry, or finish with what you have." }
         }
         FileTools.register(registry, workspace, if (job.mode == "browser") ({ browser }) else null)
         registry.register(HttpTool.tool(workspace, credProvider, { confirmBlocking("وكيل #${job.id}: " + it) }))
         registry.register(python.tool())
+        python.rootPath = workspace.root.absolutePath
         registry.register(python.scriptTool(workspace))
         registry.register(ShellTool.tool(workspace))
         registerMcp(registry, "وكيل #${job.id}")

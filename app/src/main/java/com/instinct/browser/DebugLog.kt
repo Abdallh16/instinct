@@ -11,7 +11,8 @@ object DebugLog {
     private val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
     fun init(filesDir: File) {
-        val d = File(filesDir, "workspace/logs"); d.mkdirs()
+        try { File(filesDir, "workspace/logs").deleteRecursively() } catch (_: Exception) { }
+        val d = File(filesDir, "private-logs"); d.mkdirs()
         file = File(d, "agent.log")
     }
 

@@ -51,12 +51,15 @@ object StorageRoot {
         try {
             if (!old.isDirectory || old.canonicalPath == to.canonicalPath) return
             old.copyRecursively(to, overwrite = false)
+            File(to, "logs").deleteRecursively()
             File(to, ".migrated-from-private").writeText("ok")
         } catch (_: Exception) { }
     }
 
     /** Creates the folders the agent works in, so he sees the structure instead of one flat dump. */
     fun ensureFolders(root: File) {
+        // The folder is visible to every app and file manager: no logs or secrets belong here.
+        try { File(root, "logs").deleteRecursively() } catch (_: Exception) { }
         listOf("downloads", "files", "code", "notes", "data", "tools").forEach {
             try { File(root, it).mkdirs() } catch (_: Exception) { }
         }

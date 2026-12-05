@@ -79,7 +79,8 @@ class ToolRegistry {
     fun execute(name: String, args: JSONObject): ToolResult {
         val tool = tools[name] ?: return ToolResult("Rejected: unknown tool '$name'. Available: ${tools.keys.joinToString()}")
         val t0 = android.os.SystemClock.uptimeMillis()
-        DebugLog.log("tool $name start ${args.toString().take(120)}")
+        val secretive = name.startsWith("mcp_") || name.startsWith("http") || name.startsWith("web_request") || name.startsWith("clipboard")
+        DebugLog.log("tool $name start " + if (secretive) "(args hidden)" else args.toString().take(120))
         val limit = when {
             name in noTimeout || name.startsWith("mcp_") -> 0L
             name == "file_download" -> 120_000L
@@ -98,7 +99,7 @@ class ToolRegistry {
                 ToolResult("Tool '$name' timed out after ${limit / 1000}s and was abandoned. The page may be heavy or stuck. Try: browser_snapshot again, scroll, a different element, navigate elsewhere, or tell the user.")
             } else box[0] ?: ToolResult("Tool '$name' returned nothing.")
         }
-        DebugLog.log("tool $name done ${android.os.SystemClock.uptimeMillis() - t0}ms: ${result.text.take(100).replace('\n', ' ')}")
+        DebugLog.log("tool $name done ${android.os.SystemClock.uptimeMillis() - t0}ms: ${(if (secretive) "(hidden)" else result.text.take(100).replace('\n', ' '))}")
         return result
     }
 }

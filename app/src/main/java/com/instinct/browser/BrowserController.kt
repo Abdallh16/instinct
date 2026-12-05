@@ -512,8 +512,31 @@ class BrowserController(
         }
     }
 
+    /** Turns the agent's closed internal copy buffer on or off in the page and its frames. */
+    private fun setCapture(on: Boolean) {
+        executeJavaScript("(function(){if(window.__aiSetCap)window.__aiSetCap($on);return 'ok'})()", 5)
+    }
+
+    /**
+     * Clicks a site's Copy button with the phone clipboard shut: the page's copy call is captured into an
+     * internal buffer and returned here. Returns the click result and the copied text (null if nothing was captured).
+     */
+    fun copyViaClick(ref: Int): Pair<String, String?> {
+        setCapture(true)
+        try {
+            val clicked = click(ref, "tap")
+            var text = ""
+            for (i in 0 until 6) {
+                Thread.sleep(250)
+                text = executeJavaScript("(function(){var b=window.__aiClipBuf;if(b==null)return '';window.__aiClipBuf=null;return b;})()", 5)
+                if (text.isNotEmpty()) break
+            }
+            return clicked to text.ifEmpty { null }
+        } finally { setCapture(false) }
+    }
+
     /** Pastes a large text into an editable element: clipboard + a real Ctrl+V, falling back to insertText. */
-    fun pasteInto(ref: Int, text: String, clipboard: ((String) -> Boolean)?): String {
+    fun pasteInto(ref: Int, text: String, clipboard: ((String) -> Boolean)? = null): String {
         val before = runOp("act", JSONObject().put("ref", ref).put("op", "getvalue"), 5000)
         if (!before.optBoolean("ok")) return refError(before)
         val beforeLen = before.optString("value").length

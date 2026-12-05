@@ -11,20 +11,6 @@ import org.json.JSONObject
  * so instead of pretending the clipboard is empty.
  */
 object ClipboardTools {
-    /**
-     * His clipboard is his. When the agent has to use it (a site's Copy button, a paste into a page),
-     * this remembers what was there and puts it back exactly as it was.
-     */
-    class Scope(private val ctx: Context?) : AutoCloseable {
-        private val cm = manager(ctx)
-        private val previous: ClipData? = try { cm?.primaryClip } catch (_: Exception) { null }
-        override fun close() {
-            val c = cm ?: return
-            val p = previous ?: return
-            try { c.setPrimaryClip(p) } catch (_: Exception) { }
-        }
-    }
-
     fun manager(ctx: Context?): ClipboardManager? =
         ctx?.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
@@ -80,6 +66,7 @@ object ClipboardTools {
                 f.readText()
             } else a.optString("text")
             if (text.isEmpty()) "Nothing to copy: pass text or path."
+            else if (!confirm("الوكيل عايز يحط نص (${text.length} حرف) في الحافظة بتاعتك وده هيمسح اللي نسخته. توافق؟")) "The user did not allow writing to his clipboard. Save the text in a file in your own folder instead."
             else if (write(context(), text)) "Copied ${text.length} chars to the clipboard." else "Clipboard unavailable."
         }
     }

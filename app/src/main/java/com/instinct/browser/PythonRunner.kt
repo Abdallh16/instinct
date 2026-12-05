@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit
 
 /** Client side: runs code in the :py process; on timeout or interrupt the process is killed (it restarts on the next call). */
 class PythonRunner(context: Context) {
+    /** The agent folder the sandbox works in (shared folder), set by the activity. */
+    @Volatile var rootPath: String? = null
     private val ctx = context.applicationContext
     private val lock = Any()
     private var service: Messenger? = null
@@ -65,7 +67,7 @@ class PythonRunner(context: Context) {
             for (attempt in 1..4) {
                 try {
                     if (!ensureBound()) { kill(); Thread.sleep(700); continue }
-                    service!!.send(Message.obtain(null, PythonService.MSG_RUN).apply { data = Bundle().apply { putString("code", code) }; replyTo = reply })
+                    service!!.send(Message.obtain(null, PythonService.MSG_RUN).apply { data = Bundle().apply { putString("code", code); putString("root", rootPath.orEmpty()) }; replyTo = reply })
                     sent = true; break
                 } catch (e: android.os.RemoteException) { kill(); Thread.sleep(700) }
             }
@@ -100,7 +102,7 @@ class PythonRunner(context: Context) {
     }
 
     fun tool() = FunctionTool("execute_python",
-        "Run a Python 3.11 script (standard library only, no pip, no network, no subprocess). The working folder is the app's private folder, so you can read and write files created with file_write. Use print() to return results. Good for calculations, text/CSV/JSON processing and generating files. Max 60s.",
+        "Run a Python 3.11 script (standard library only, no pip, no network, no subprocess). The working folder is the app folder (the visible folder on the phone), so you can read and write files created with file_write. Use print() to return results. Good for calculations, text/CSV/JSON processing and generating files. Max 60s.",
         Schema.obj(listOf("code"), "code" to Schema.str("the script"), "timeout_sec" to Schema.int("default 20, max 60"))) { a ->
         ToolResult(run(a.optString("code"), a.optInt("timeout_sec", 20).coerceIn(1, 60)))
     }

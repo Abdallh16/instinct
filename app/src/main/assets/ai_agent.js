@@ -5,6 +5,48 @@
   window.__aiLoaded = true;
   var refs = {}, nextId = 1, frames = [], pending = {}, gmap = {};
   window.__aiRes = window.__aiRes || {};
+  // Closed-by-default internal copy buffer. While the agent itself presses a site's Copy button, copy calls are
+  // captured here instead of reaching the phone's clipboard. Outside that window nothing is intercepted.
+  var capOn = false;
+  window.__aiClipBuf = null;
+  function relayClip(t) {
+    if (window.top === window) window.__aiClipBuf = t;
+    else { try { window.top.postMessage({ __ai: 1, t: 'clip', text: t }, '*'); } catch (e) {} }
+  }
+  window.__aiSetCap = function (on) {
+    capOn = !!on;
+    var fs = document.querySelectorAll('iframe');
+    for (var i = 0; i < fs.length; i++) { try { fs[i].contentWindow.postMessage({ __ai: 1, t: 'cap', on: capOn }, '*'); } catch (e) {} }
+  };
+  try {
+    var CP = window.Clipboard && window.Clipboard.prototype;
+    if (CP) {
+      var ow = CP.writeText, owr = CP.write;
+      CP.writeText = function (t) { if (capOn) { relayClip(String(t)); return Promise.resolve(); } return ow.apply(this, arguments); };
+      if (owr) CP.write = function (items) {
+        if (!capOn) return owr.apply(this, arguments);
+        try {
+          var it = items && items[0];
+          if (it && it.types.indexOf('text/plain') >= 0) return it.getType('text/plain').then(function (b) { return b.text(); }).then(function (t) { relayClip(t); });
+        } catch (e) {}
+        return Promise.resolve();
+      };
+    }
+    var oe = document.execCommand;
+    document.execCommand = function (c) {
+      var k = String(c).toLowerCase();
+      if (capOn && (k === 'copy' || k === 'cut')) {
+        var s = '', ae = document.activeElement;
+        try {
+          if (ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT') && ae.selectionEnd > ae.selectionStart) s = ae.value.substring(ae.selectionStart, ae.selectionEnd);
+          else s = String(window.getSelection());
+        } catch (x) {}
+        relayClip(s);
+        return true;
+      }
+      return oe.apply(document, arguments);
+    };
+  } catch (e) {}
   var SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,iframe[src],[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
 
   function visRect(el) {
@@ -241,6 +283,8 @@
     var d = e.data;
     if (!d || d.__ai !== 1) return;
     if (d.t === 'res') { var p = pending[d.id]; if (p) p(d.data); return; }
+    if (d.t === 'clip') { if (window.top === window) window.__aiClipBuf = d.text; return; }
+    if (d.t === 'cap') { if (e.source === window.parent) window.__aiSetCap(d.on); return; }
     if (e.source !== window.parent || window.parent === window) return;
     var reply = function (data) { try { window.parent.postMessage({ __ai: 1, t: 'res', id: d.id, data: data }, '*'); } catch (x) {} };
     if (d.t === 'snap') snapshotLocal().then(reply);

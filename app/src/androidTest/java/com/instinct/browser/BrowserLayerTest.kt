@@ -52,6 +52,11 @@ class BrowserLayerTest {
                   };
                 </script>
                 </body></html>"""
+            "/copy" -> """<html><head><meta name=viewport content="width=device-width"></head><body>
+                <textarea id="t">exec-code-42</textarea>
+                <button id="a" onclick="navigator.clipboard.writeText('api-code-7')">Copy API</button>
+                <button id="b" onclick="var t=document.getElementById('t');t.select();document.execCommand('copy')">Copy EXEC</button>
+                </body></html>"""
             else -> null
         } }
         scenario = ActivityScenario.launch(MainActivity::class.java)
@@ -95,5 +100,24 @@ class BrowserLayerTest {
         val out = browser.click(ref)
         assertTrue("an action result should say it is the brief view:\n$out", out.contains("brief view"))
         assertTrue("the brief view should not dump the whole page text", out.length < 4000)
+    }
+
+    @Test fun copyButtonsLandInTheInternalBufferNotOnHisClipboard() {
+        var changes = 0
+        val cm = ClipboardTools.manager(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext)!!
+        val l = android.content.ClipboardManager.OnPrimaryClipChangedListener { changes++ }
+        scenario.onActivity { cm.addPrimaryClipChangedListener(l) }
+        browser.navigateAndWait(url("/copy"))
+        val snap = browser.snapshot()
+        val api = Regex("""\[(\d+)] button "Copy API"""").find(snap)!!.groupValues[1].toInt()
+        val ex = Regex("""\[(\d+)] button "Copy EXEC"""").find(snap)!!.groupValues[1].toInt()
+        val (_, t1) = browser.copyViaClick(api)
+        assertTrue("api copy not captured: $t1", t1 == "api-code-7")
+        val snap2 = browser.snapshot()
+        val ex2 = Regex("""\[(\d+)] button "Copy EXEC"""").find(snap2)!!.groupValues[1].toInt()
+        val (_, t2) = browser.copyViaClick(ex2)
+        assertTrue("exec copy not captured: $t2", t2 == "exec-code-42")
+        Thread.sleep(500)
+        assertTrue("the phone clipboard was changed $changes times", changes == 0)
     }
 }
