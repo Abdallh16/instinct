@@ -64,6 +64,12 @@ class McpClient(
         if (ready) rb.header("MCP-Protocol-Version", PROTOCOL)
         http.newCall(rb.build()).execute().use { r ->
             r.header("Mcp-Session-Id")?.let { sessionId = it }
+            if (r.code == 401 || r.code == 403) {
+                // OAuth-protected server: point the caller at its resource metadata so it can run the sign-in flow.
+                val challenge = r.header("WWW-Authenticate").orEmpty()
+                val md = Regex("""resource_metadata="([^"]+)"""").find(challenge)?.groupValues?.get(1)
+                throw McpOAuth.AuthRequired(md)
+            }
             if (!r.isSuccessful) throw IOException("MCP server answered HTTP ${r.code}")
             if (!expectReply) return null
             val body = r.body?.string().orEmpty()
@@ -84,6 +90,10 @@ class McpClient(
             val call = http.newCall(rb.build())
             sseCall = call
             val resp = call.execute()
+            if (resp.code == 401 || resp.code == 403) {
+                val md = Regex("""resource_metadata="([^"]+)"""").find(resp.header("WWW-Authenticate").orEmpty())?.groupValues?.get(1)
+                resp.close(); throw McpOAuth.AuthRequired(md)
+            }
             if (!resp.isSuccessful) { resp.close(); throw IOException("MCP server answered HTTP ${resp.code}") }
             val body = resp.body ?: throw IOException("MCP server sent an empty stream")
             Thread {
@@ -133,6 +143,11 @@ class McpClient(
             .post(msg.toString().toRequestBody("application/json".toMediaType()))
         if (token.isNotBlank()) rb.header("Authorization", "Bearer $token")
         http.newCall(rb.build()).execute().use { r ->
+            if (r.code == 401 || r.code == 403) {
+                val challenge = r.header("WWW-Authenticate").orEmpty()
+                val md = Regex("""resource_metadata="([^"]+)"""").find(challenge)?.groupValues?.get(1)
+                throw McpOAuth.AuthRequired(md)
+            }
             if (!r.isSuccessful) throw IOException("MCP server answered HTTP ${r.code} on $method")
         }
         if (!expectReply) return null

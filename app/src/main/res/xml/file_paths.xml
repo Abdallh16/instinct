@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- the agent's old private folder, kept so links to old files still work -->
     <files-path name="workspace" path="workspace/" />
+    <!-- the real folder on the phone: /sdcard/Download/AI agent -->
+    <external-path name="agent_shared" path="Download/AI agent/" />
+    <!-- fallback for newer Android: /sdcard/Android/data/<pkg>/files/AI agent -->
+    <external-files-path name="agent_external" path="AI agent/" />
 </paths>

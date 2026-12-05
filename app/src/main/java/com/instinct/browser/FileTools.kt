@@ -137,6 +137,19 @@ object FileTools {
     fun register(registry: ToolRegistry, ws: Workspace, browser: (() -> BrowserController?)? = null) {
         fun t(name: String, desc: String, params: JSONObject, body: (JSONObject) -> String) =
             registry.register(FunctionTool(name, desc, params) { a -> ToolResult(body(a)) })
+        t("download_file", "Download a file from an http(s) URL straight into the app folder (downloads/ by default). Use this instead of clicking download buttons when you have the link. Returns the saved path and size.",
+            Schema.obj(listOf("url"), "url" to Schema.str("http or https link"), "name" to Schema.str("file name (optional)"), "folder" to Schema.str("folder, default downloads"))) { a ->
+            val url = a.optString("url")
+            val err = HttpPolicy.checkUrl(url)
+            if (err != null) "Refused: $err" else try {
+                http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Linux; Android 10)").build()).execute().use { r ->
+                    if (!r.isSuccessful) "Download failed: HTTP ${r.code}" else {
+                        val name = a.optString("name").ifBlank { android.webkit.URLUtil.guessFileName(url, r.header("Content-Disposition"), r.header("Content-Type")) }
+                        ws.save(a.optString("folder").ifBlank { "downloads" }, name, r.body!!.byteStream())
+                    }
+                }
+            } catch (e: Exception) { "Download failed: ${e.message?.take(120)}" }
+        }
         t("file_list", "List files and folders in the app's private folder (path relative to it; empty = top).", Schema.obj(emptyList(), "path" to Schema.str())) { a -> ws.list(a.optString("path")) }
         t("file_read", "Read a text file from the app's private folder. For long files pass offset_line (1-based) and limit_lines to read a slice.",
             Schema.obj(listOf("path"), "path" to Schema.str(), "offset_line" to Schema.int("first line, 1-based"),

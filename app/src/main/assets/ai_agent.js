@@ -16,13 +16,19 @@
     return r;
   }
   function trim(s, n) { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '...' : s; }
+  // The accessible name, the way a screen reader computes it: this is what "click the Sign in button"
+  // has to match, and it is what browser-use / Playwright agents key on.
   function labelOf(el) {
     var l = el.getAttribute('aria-label');
+    if (!l) {
+      var lb = el.getAttribute('aria-labelledby');
+      if (lb) l = lb.split(/\s+/).map(function (id) { var n = (el.ownerDocument || document).getElementById(id); return n ? (n.innerText || n.textContent || '') : ''; }).join(' ');
+    }
     if (!l && el.labels && el.labels.length) l = el.labels[0].innerText;
-    if (!l) { var lb = el.getAttribute('aria-labelledby'); if (lb) { var n = document.getElementById(lb.split(' ')[0]); if (n) l = n.innerText; } }
     if (!l && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) l = el.placeholder || el.name || el.id;
-    if (!l) l = el.innerText || el.value || el.title || el.alt || '';
-    if (!l) { var img = el.querySelector && el.querySelector('img[alt],svg title'); if (img) l = img.alt || img.textContent; }
+    if (!l) l = el.innerText || el.value || '';
+    if (!l) l = el.title || el.alt || el.getAttribute('data-tooltip') || el.getAttribute('data-testid') || '';
+    if (!l) { var img = el.querySelector && el.querySelector('img[alt],svg title,[aria-label]'); if (img) l = img.getAttribute('aria-label') || img.alt || img.textContent || ''; }
     if (!l && el.tagName === 'A') l = el.getAttribute('href');
     return trim(l, 70);
   }
@@ -154,7 +160,11 @@
         el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
         var c = center(el), hit = true;
         try { var top = el.ownerDocument.elementFromPoint(c.x, c.y); hit = !!top && (top === el || el.contains(top) || top.contains(el)); } catch (e) {}
-        return { ok: true, rect: c, hit: hit };
+        var enabled = !(el.disabled || el.getAttribute('aria-disabled') === 'true');
+        var cs = null; try { cs = getComputedStyle(el); } catch (e) {}
+        var visible = !!cs && cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) !== 0;
+        var stable = c.w >= 1 && c.h >= 1;
+        return { ok: true, rect: c, hit: hit, enabled: enabled, visible: visible, stable: stable, role: roleOf(el), label: labelOf(el) };
       }
       if (op === 'jsclick') { el.scrollIntoView({ block: 'center' }); el.click(); return { ok: true }; }
       if (op === 'focus') { el.focus(); return { ok: true }; }
@@ -287,6 +297,15 @@
     return { ok: true, total: full.length, offset: off, text: full.slice(off, off + max), tag: el.tagName,
       cls: clsOf(el).slice(0, 80), how: how, lines: full ? full.split('\n').length : 0, truncated: off + max < full.length };
   }
+  /** Small snapshot for the result of an action: no page text, at most [max] elements. */
+  function briefLocal(max) {
+    var items = localItems().slice(0, max || 40);
+    var vv = window.visualViewport;
+    return { ok: true, url: location.href, title: document.title, items: items,
+      scrollY: Math.round(window.scrollY), docH: Math.round(Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)), vh: innerHeight,
+      vv: { w: vv ? vv.width : innerWidth, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 }, brief: true,
+      text: trim(document.body ? document.body.innerText : '', 700) };
+  }
   function findLocal(query, limit) {
     var q = (query || '').toLowerCase();
     if (!q) return Promise.resolve({ ok: false, err: 'query is empty' });
@@ -331,7 +350,8 @@
           snapshotLocal().then(function (res) {
             gmap = {};
             var n = 1;
-            res.items.forEach(function (it) { it.n = n; gmap[n] = it.key; n++; });
+            window.__aiMeta = {};
+            res.items.forEach(function (it) { it.n = n; gmap[n] = it.key; window.__aiMeta[n] = { role: it.role, label: it.label || '' }; n++; });
             var vv = window.visualViewport;
             var doc = document.documentElement;
             done({
@@ -341,6 +361,13 @@
               text: trim(document.body ? document.body.innerText : '', 3500)
             });
           });
+        } else if (op === 'brief') {
+          var b = briefLocal(args.max);
+          gmap = {};
+          var bn = 1;
+          window.__aiMeta = {};
+          b.items.forEach(function (it) { it.n = bn; gmap[bn] = it.key; window.__aiMeta[bn] = { role: it.role, label: it.label || '' }; bn++; });
+          done(b);
         } else if (op === 'extract') {
           done(extractLocal(args));
         } else if (op === 'find') {
@@ -349,7 +376,32 @@
           blobText(args.url, Math.max(0, args.offset || 0), Math.max(1000, Math.min(args.max || 16000, 60000))).then(done).catch(function (e) { done({ ok: false, err: String(e) }); });
         } else if (op === 'act') {
           var key = gmap[args.ref];
-          if (!key) { done({ ok: false, err: 'unknown ref ' + args.ref + ' (refs only exist for the latest snapshot)' }); return; }
+          var meta = (window.__aiMeta || {})[args.ref];
+          // Self-healing: the page re-rendered and the element the ref pointed at is gone. Find the same
+          // element again by role + accessible name instead of failing the step.
+          var heal = function () {
+            if (!meta || !meta.label) return null;
+            var again = localItems();
+            for (var q = 0; q < again.length; q++) {
+              if (again[q].label === meta.label && (!meta.role || again[q].role === meta.role)) return again[q].key;
+            }
+            return null;
+          };
+          if (key) { var oldEl = refs[key]; if (oldEl && !oldEl.isConnected) { var hk0 = heal(); if (hk0) key = hk0; } }
+          if (!key) { var hk1 = heal(); if (hk1) key = hk1; }
+          if (!key) {
+            // Self-healing: the page re-rendered and the refs moved. Find the same element by role + name.
+            var meta = (window.__aiMeta || {})[args.ref];
+            if (meta && meta.label) {
+              var again = localItems();
+              var pick = null;
+              for (var q = 0; q < again.length; q++) {
+                if (again[q].label === meta.label && (!meta.role || again[q].role === meta.role)) { pick = again[q]; break; }
+              }
+              if (pick) { key = pick.key; window.__aiHealed = true; }
+            }
+            if (!key) { done({ ok: false, err: 'unknown ref ' + args.ref + ' (refs only exist for the latest snapshot)' }); return; }
+          }
           act(key, args.op, args.val).then(function (r) {
             var vv = window.visualViewport;
             r.vv = { w: vv ? vv.width : innerWidth, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 };

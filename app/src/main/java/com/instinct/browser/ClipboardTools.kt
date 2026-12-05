@@ -11,6 +11,20 @@ import org.json.JSONObject
  * so instead of pretending the clipboard is empty.
  */
 object ClipboardTools {
+    /**
+     * His clipboard is his. When the agent has to use it (a site's Copy button, a paste into a page),
+     * this remembers what was there and puts it back exactly as it was.
+     */
+    class Scope(private val ctx: Context?) : AutoCloseable {
+        private val cm = manager(ctx)
+        private val previous: ClipData? = try { cm?.primaryClip } catch (_: Exception) { null }
+        override fun close() {
+            val c = cm ?: return
+            val p = previous ?: return
+            try { c.setPrimaryClip(p) } catch (_: Exception) { }
+        }
+    }
+
     fun manager(ctx: Context?): ClipboardManager? =
         ctx?.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
@@ -34,13 +48,14 @@ object ClipboardTools {
         return if (parts.isEmpty()) null else parts.joinToString("\n")
     }
 
-    fun register(registry: ToolRegistry, ws: Workspace, context: () -> Context?) {
+    fun register(registry: ToolRegistry, ws: Workspace, context: () -> Context?, confirm: (String) -> Boolean = { true }) {
         fun t(name: String, desc: String, params: JSONObject, body: (JSONObject) -> String) =
             registry.register(FunctionTool(name, desc, params) { a -> ToolResult(body(a)) })
 
         t("clipboard_read",
-            "Read the phone's clipboard and save it to a file in the app folder. Use this after clicking a page's own 'Copy' button (copy code, copy text) instead of retyping anything. Returns the size, the first and last lines, and the file path.",
-            Schema.obj(emptyList(), "path" to Schema.str("file to save into (default clipboard/clip-<time>.txt)"))) { a ->
+            "Read the user's own phone clipboard into a file. This is HIS clipboard, not your storage: the app asks him first. Prefer browser_extract, which reads the page directly and never touches his clipboard.",
+            Schema.obj(emptyList(), "path" to Schema.str("file to save into (default notes/clip-<time>.txt)"))) { a ->
+            if (!confirm("الوكيل عايز يقرأ الحافظة بتاعتك (اللي نسخته من أي تطبيق). توافق؟")) return@t "The user did not allow reading his clipboard. Use browser_extract on the page instead, or ask him to paste the text."
             val text = read(context())
             if (text == null) {
                 "The clipboard is empty, or Android is hiding it because another app is in front. Bring AI agent back to the front and try again. If it is still empty, the page's Copy button may not have worked: use browser_extract on the code block instead."
@@ -55,7 +70,7 @@ object ClipboardTools {
         }
 
         t("clipboard_write",
-            "Put text (or a whole file from the app folder) on the phone's clipboard, so it can be pasted into a page or another app.",
+            "Put text (or a whole file from the app folder) on the phone's clipboard. This replaces whatever the user had copied, so only use it when he asked for it, or when you must paste into a page that ignores typing (browser_paste already handles that case).",
             Schema.obj(emptyList(), "text" to Schema.str("text to copy"), "path" to Schema.str("or a file to copy instead"))) { a ->
             val fromFile = a.optString("path").ifBlank { "" }
             val text = if (fromFile.isNotEmpty()) {

@@ -58,6 +58,9 @@ class BrowserController(
         } catch (_: Exception) { null }
     }
 
+    /** Called on a background thread whenever a file lands in the agent's folder, so the chat can show it. */
+    var onDownload: ((name: String, path: String, bytes: Long) -> Unit)? = null
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configure(view: WebView) {
         val s = view.settings
@@ -91,6 +94,7 @@ class BrowserController(
                 Thread {
                     val saved = saveBlob(ws, url, URLUtil.guessFileName(url, disposition, mime))
                     note(saved)
+                    announceSaved(ws, saved)
                 }.start()
             } else if (ws == null || !(url.startsWith("http://") || url.startsWith("https://"))) { note("download blocked") }
             else Thread {
@@ -99,13 +103,24 @@ class BrowserController(
                     val name = URLUtil.guessFileName(url, disposition, mime)
                     val req = okhttp3.Request.Builder().url(url).header("User-Agent", ua).apply { if (cookie.isNotEmpty()) header("Cookie", cookie) }.build()
                     okhttp3.OkHttpClient().newCall(req).execute().use { r ->
-                        note(if (r.isSuccessful) "downloaded: " + ws.save("downloads", name, r.body!!.byteStream()) else "download failed HTTP ${r.code}")
+                        val saved = if (r.isSuccessful) ws.save("downloads", name, r.body!!.byteStream()) else "download failed HTTP ${r.code}"
+                        note(saved)
+                        announceSaved(ws, saved)
                     }
                 } catch (e: Exception) { note("download failed: ${e.message}") }
             }.start()
         }
         view.webViewClient = client()
         view.webChromeClient = chrome()
+    }
+
+    /** Turns "Saved downloads/x.pdf (1234 bytes)" into a callback with the real file, if it was saved. */
+    private fun announceSaved(ws: Workspace, saved: String) {
+        val hook = onDownload ?: return
+        val m = Regex("""Saved (\S+) \((\d+) bytes\)""").find(saved) ?: return
+        val path = m.groupValues[1]
+        val bytes = m.groupValues[2].toLongOrNull() ?: 0L
+        try { hook(java.io.File(path).name, path, bytes) } catch (_: Exception) { }
     }
 
     private fun flushLoads(view: WebView, url: String) {
@@ -310,6 +325,16 @@ class BrowserController(
 
     fun snapshotJson(): JSONObject = runOp("snap", JSONObject(), 8000)
 
+    /**
+     * Small snapshot for an action result: elements and a short text tail, no full page text.
+     * This is what keeps a long run cheap: the model sees what it needs to decide the next step.
+     */
+    fun snapshotBrief(): String {
+        val j = runOp("brief", JSONObject().put("max", 40), 8000)
+        if (!j.optBoolean("ok")) return snapshot()
+        return signInNote() + formatSnapshot(j, popupCount()) + "\n(brief view: call browser_snapshot for the full page text)"
+    }
+
     fun snapshot(): String {
         val j = snapshotJson()
         if (!j.optBoolean("ok")) return "Snapshot unavailable: ${j.optString("err")}"
@@ -341,6 +366,10 @@ class BrowserController(
         Thread.sleep(120) // let sticky headers / lazy layout settle, then aim again
         loc = runOp("act", JSONObject().put("ref", ref).put("op", "locate"))
         if (!loc.optBoolean("ok")) return refError(loc)
+        if (!loc.optBoolean("enabled", true)) {
+            val label = loc.optString("label")
+            return "Element [$ref]" + (if (label.isNotBlank()) " \"$label\"" else "") + " is disabled (greyed out), so clicking it does nothing. Fill in whatever it is waiting for first, or pick another element.\n" + snapshotBrief()
+        }
         val covered = !loc.optBoolean("hit", true)
         var how: String
         if (mode != "js" && !covered && tapAt(loc)) {
@@ -364,7 +393,7 @@ class BrowserController(
                 if (pageSig() == before) note = " Nothing visibly changed after the click; check the snapshot and try another element or a different route."
             }
         }
-        return "Clicked [$ref] ($how).$note" + drainEvents() + "\n" + snapshot()
+        return "Clicked [$ref] ($how).$note" + drainEvents() + "\n" + snapshotBrief()
     }
 
     fun typeText(ref: Int, text: String, submit: Boolean = false): String {
@@ -378,7 +407,7 @@ class BrowserController(
             note = if (ok) " (typed with key events because the field changed the value)" else " (field changed the value; check it)"
         }
         if (submit) { sendKey(KeyEvent.KEYCODE_ENTER); waitIdle(3500) } else Thread.sleep(300)
-        return "Typed into [$ref]$note." + drainEvents() + "\n" + snapshot()
+        return "Typed into [$ref]$note." + drainEvents() + "\n" + snapshotBrief()
     }
 
     fun selectOption(ref: Int, value: String): String {

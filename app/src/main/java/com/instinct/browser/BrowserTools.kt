@@ -13,7 +13,8 @@ object BrowserTools {
         browser: () -> BrowserController,
         workspace: () -> Workspace? = { null },
         clipboardWrite: ((String) -> Boolean)? = null,
-        clipboardRead: (() -> String?)? = null
+        clipboardRead: (() -> String?)? = null,
+        clipboardScope: (() -> AutoCloseable?)? = null
     ) {
         fun t(name: String, desc: String, params: JSONObject, body: (BrowserController, JSONObject) -> String) =
             registry.register(FunctionTool(name, desc, params) { a -> ToolResult(body(browser(), a)) })
@@ -66,7 +67,14 @@ object BrowserTools {
                 if (f.length() > 2_000_000) return@t "File is too large to paste (${f.length()} bytes)."
                 f.readText()
             } else a.optString("text")
-            if (text.isEmpty()) "Nothing to paste: pass text or path." else b.pasteInto(r, text, clipboardWrite) }
+            if (text.isEmpty()) "Nothing to paste: pass text or path."
+            else {
+                // The paste may have to borrow his clipboard; give it back exactly as it was.
+                val scope = try { clipboardScope?.invoke() } catch (_: Exception) { null }
+                try { b.pasteInto(r, text, clipboardWrite) } finally {
+                    if (scope != null) { Thread.sleep(400); try { scope.close() } catch (_: Exception) { } }
+                }
+            } }
         t("browser_select", "Choose a dropdown option (by label or value) in the select element with number ref.",
             Schema.obj(listOf("ref", "value"), "ref" to Schema.int(), "value" to Schema.str())) { b, a ->
             ref(a)?.let { b.selectOption(it, a.optString("value")) } ?: needRef }
@@ -81,14 +89,16 @@ object BrowserTools {
         t("browser_copy", "Click an element that copies something to the clipboard (a site's own 'Copy code' / 'Copy' button) and read the clipboard into a file in one step.",
             Schema.obj(listOf("ref"), "ref" to Schema.int("the copy button"), "path" to Schema.str("file to save into (default clipboard/clip-<time>.txt)"))) { b, a ->
             val r = ref(a) ?: return@t needRef
+            // His clipboard is not the agent's storage: remember what he had and put it back afterwards.
+            val scope = try { clipboardScope?.invoke() } catch (_: Exception) { null }
             val clicked = b.click(r, "tap")
             Thread.sleep(400)
-            val text = clipboardRead?.invoke()
+            val text = try { clipboardRead?.invoke() } finally { try { scope?.close() } catch (_: Exception) { } }
             if (text.isNullOrEmpty()) clicked + "\nThe clipboard came back empty after the click. Either the button did not copy, or Android hid the clipboard because another app is in front. Use browser_extract on the code block instead."
             else {
-                val path = a.optString("path").ifBlank { "clipboard/clip-" + System.currentTimeMillis() + ".txt" }
+                val path = a.optString("path").ifBlank { "notes/clip-" + System.currentTimeMillis() + ".txt" }
                 val saved = workspace()?.write(path, text, append = false) ?: "workspace unavailable"
-                "Clicked [$r] and copied ${text.length} chars from the clipboard. $saved\nFirst lines:\n" + text.take(600) +
+                "Clicked [$r] and copied ${text.length} chars into your own folder (his clipboard was put back as it was). $saved\nFirst lines:\n" + text.take(600) +
                     (if (text.length > 900) "\n...\nLast lines:\n" + text.takeLast(300) else "")
             } }
         if (vision) registry.register(FunctionTool("browser_screenshot",

@@ -34,7 +34,11 @@ private class ObserverFrame(ctx: android.content.Context) : android.widget.Frame
 private data class ChatMessage(val role: String, val content: String)
 
 class MainActivity : Activity() {
-    companion object { @Volatile var instance: MainActivity? = null }
+    companion object {
+        const val REQ_STORAGE = 4711
+
+        @Volatile var instance: MainActivity? = null
+    }
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var runToken = 0
     private var runThread: Thread? = null
@@ -67,7 +71,24 @@ class MainActivity : Activity() {
         armSchedules()
         if (screen == "chat") showScreen("chat")
     }
-    private val workspace by lazy { Workspace(java.io.File(filesDir, "workspace")) }
+    private var wsCache: Workspace? = null
+
+    /**
+     * The agent's folder. On his Android 10 J6 this is /sdcard/Download/AI agent (visible in a file
+     * manager and in the Downloads app); see StorageRoot for the fallbacks on newer Android.
+     */
+    private val workspace: Workspace
+        get() = wsCache ?: run {
+            val dir = StorageRoot.pick(this)
+            StorageRoot.ensureFolders(dir)
+            StorageRoot.migrate(this, dir)
+            Workspace(dir).also { wsCache = it }
+        }
+
+    private fun refreshWorkspace() {
+        wsCache = null
+        try { browser.workspace = workspace } catch (_: Exception) { }
+    }
     private val credProvider = object : CredentialProvider {
         override fun names(): List<String> = (prefs.getString("cred_names", "") ?: "").split(",").filter { it.isNotBlank() }
         override fun get(name: String): Credential? {
@@ -80,8 +101,12 @@ class MainActivity : Activity() {
     private fun mcpServers(): List<Triple<String, String, String>> =
         (prefs.getString("mcp_names", "") ?: "").split(",").filter { it.isNotBlank() }.mapNotNull { n ->
             val u = prefs.getString("mcp_url_$n", "") ?: ""
-            if (u.isBlank()) null else Triple(n, u, try { secrets.load("mcp_$n") } catch (_: Exception) { "" })
+            if (u.isBlank()) null else Triple(n, u, mcpToken(n))
         }
+
+    /** A server's credential: the OAuth token when it was signed in, otherwise a pasted token. */
+    private fun mcpToken(name: String): String =
+        McpOAuth.accessToken(secrets, name).ifBlank { try { secrets.load("mcp_$name") } catch (_: Exception) { "" } }
     private fun registerMcp(registry: ToolRegistry, who: String): String =
         try { McpTools.register(registry, mcpServers()) { confirmBlocking("$who: $it") } } catch (_: Exception) { "" }
     private fun confirmBlocking(text: String): Boolean = askHumanBlocking("طلب بيغيّر حاجة بره:\n$text\nتوافق؟", true)?.startsWith("yes") == true
@@ -151,6 +176,7 @@ class MainActivity : Activity() {
         browserHost.addView(browserView, ViewGroup.LayoutParams(-1, -1))
         browser = newController(browserView)
         browser.workspace = workspace
+        browser.onDownload = { name, path, bytes -> announceFile("⬇️ نزّل", name, path, bytes) }
         userHost = android.widget.FrameLayout(this)
         userView = WebView(this)
         userHost.addView(userView, ViewGroup.LayoutParams(-1, -1))
@@ -161,6 +187,8 @@ class MainActivity : Activity() {
         showScreen("chat")
         ticker.postDelayed({ uiTick() }, 1000)
         instance = this
+        askStoragePermission()
+        handleOAuthRedirect(intent)
         runDue()
     }
 
@@ -193,13 +221,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun attachBrowserHost(lp: LinearLayout.LayoutParams, observer: Boolean = true) {
+    private fun attachBrowserHost(lp: LinearLayout.LayoutParams, observer: Boolean = true, label: Boolean = true) {
         (browserHost.parent as? ViewGroup)?.removeView(browserHost)
         browserHost.observerOnly = observer
         browserView.setBackgroundColor(Color.WHITE)
-        if (observer) {
+        if (observer && label) {
             val lbl = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             lbl.addView(text("🤖 متصفح الوكيل (للمشاهدة فقط)", 11f, accent, true).apply { setPadding(0, dp(4), 0, dp(2)) }, LinearLayout.LayoutParams(0, -2, 1f))
+            lbl.addView(pillButton("⛶ ملء الشاشة") { showScreen("watch") }.apply { textSize = 10f; setPadding(dp(8), dp(3), dp(8), dp(3)) })
             lbl.addView(pillButton("افتح في أدواتي ↗") { openAgentPageInTools() }.apply { textSize = 10f; setPadding(dp(8), dp(3), dp(8), dp(3)) })
             root.addView(lbl)
         }
@@ -275,6 +304,7 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(pillButton("⏹ إيقاف") { manager.stop(j.id) }.apply { textSize = 11f })
         if (j.mode == "browser") row.addView(pillButton(if (canvasOpen) "🖥 إغلاق اللوحة" else "🖥 اللوحة") { canvasOpen = !canvasOpen; showScreen("agent") }.apply { textSize = 11f })
+        if (j.mode == "browser") row.addView(pillButton("⛶ ملء الشاشة") { showScreen("watch") }.apply { textSize = 11f })
         root.addView(row)
         if (canvasOpen && j.mode == "browser" && lease.owner == "job${j.id}") {
             canvasShown = true
@@ -301,6 +331,45 @@ class MainActivity : Activity() {
     }
 
     /** One UI tick per second: status text, tab strip, canvas button, agent log. */
+    /**
+     * On Android 10 the app needs the storage permission to own a visible folder under Download.
+     * Newer Android ignores the legacy switch and needs nothing here.
+     */
+    private fun askStoragePermission() {
+        if (android.os.Build.VERSION.SDK_INT > 29) return
+        val need = androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!need) { if (!StorageRoot.isShared(workspace.root)) refreshWorkspace(); return }
+        try {
+            requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE, android.Manifest.permission.READ_EXTERNAL_STORAGE), REQ_STORAGE)
+        } catch (_: Exception) { }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        handleOAuthRedirect(intent)
+    }
+
+    /** The browser sends the sign-in back here through instinct://oauth. */
+    private fun handleOAuthRedirect(intent: android.content.Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme != McpOAuth.SCHEME || uri.host != McpOAuth.HOST) return
+        val line = try { McpOAuth.complete(this, prefs, secrets, uri) } catch (e: Exception) { "Sign-in failed: ${e.message?.take(140)}" }
+        runOnUiThread {
+            val list = sessions[currentSession]
+            appendMessage(line)
+            Toast.makeText(this, line, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_STORAGE) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+        refreshWorkspace()
+        val where = try { workspace.root.absolutePath } catch (_: Exception) { "?" }
+        Toast.makeText(this, if (granted) "مجلد الوكيل: $where" else "من غير إذن التخزين هيفضل شغال في مجلد جوه التطبيق: $where", Toast.LENGTH_LONG).show()
+    }
+
     private fun uiTick() {
         try {
             if (screen == "chat" && ::statusLabel.isInitialized) {
@@ -347,6 +416,7 @@ class MainActivity : Activity() {
             "settings" -> buildSettings()
             "takeover" -> buildTakeover()
             "agent" -> buildAgentTab()
+            "watch" -> buildWatch()
         }
         if (target == "chat" && ::composer.isInitialized && savedComposer.isNotEmpty()) { composer.setText(savedComposer); composer.setSelection(composer.text.length) }
         if (target != "takeover") root.addView(bottomNav())
@@ -657,8 +727,9 @@ class MainActivity : Activity() {
         val registry = ToolRegistry()
         val vision = prefs.getBoolean("vision", true)
         BrowserTools.register(registry, vision, { browser }, { workspace },
-            { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) })
-        ClipboardTools.register(registry, workspace) { this }
+            { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) },
+            { ClipboardTools.Scope(this) })
+        ClipboardTools.register(registry, workspace, { this }) { confirmBlocking(it) }
         if (useChrome && ChromeAccessibilityService.instance != null) { ChromeAccessibilityService.instance?.resetTask(); ChromeTools.register(registry) { workspace } }
         registry.guard("browser_") { if (lease.acquire("chat")) null else "The agent browser is in use by ${lease.owner}. Wait, or do something that needs no browser." }
         FileTools.register(registry, workspace) { browser }
@@ -717,7 +788,8 @@ class MainActivity : Activity() {
                     saveNames(names() + n)
                     val tr = a.optString("transport", "auto").ifBlank { "auto" }
                     prefs.edit().putString("mcp_transport_$n", tr).apply()
-                    val probe = try { "connected, ${McpClient(u, tok, tr).listTools().size} tools" }
+                    val probe = try { "connected, ${McpClient(u, mcpToken(n), tr).listTools().size} tools" }
+                    catch (e: McpOAuth.AuthRequired) { "needs sign-in: call mcp_authorize with name=$n and the user signs in in the browser" }
                     catch (e: Exception) { "saved, but the connection test failed: ${e.message?.take(140)}" }
                     ToolResult("MCP server '$n' saved ($u): $probe. Tell the user it is on, and that its tools show up from their next message.")
                 }
@@ -737,6 +809,33 @@ class MainActivity : Activity() {
                 val r = try { "${McpClient(u, try { secrets.load("mcp_$n") } catch (_: Exception) { "" }).listTools().size} tools" }
                 catch (e: Exception) { "failed: ${e.message?.take(100)}" }
                 "- $n: $u -> $r"
+            })
+        })
+        registry.register(FunctionTool("mcp_authorize",
+            "Sign in to an OAuth-protected MCP server. The app finds the server's authorization server, registers itself when the server allows it, and opens the sign-in page in the real browser. The user approves, the app is called back, the tokens are kept, and then the server's tools appear. Use it when a server says it needs sign-in.",
+            Schema.obj(listOf("name"), "name" to Schema.str("the server name you saved"),
+                "client_id" to Schema.str("only if the server requires a client id you created by hand"),
+                "client_secret" to Schema.str("with that client id"))) { a ->
+            val n = a.optString("name").trim().lowercase()
+            val u = prefs.getString("mcp_url_$n", "") ?: ""
+            when {
+                n !in names() -> ToolResult("No server named '$n'. Add it with mcp_add_server first.")
+                u.isBlank() -> ToolResult("Server '$n' has no url saved.")
+                else -> ToolResult(McpOAuth.start(this, prefs, n, u, a.optString("client_id"), a.optString("client_secret")))
+            }
+        })
+        registry.register(FunctionTool("mcp_status",
+            "Check which MCP servers are configured, whether each is signed in, and how many tools each gives you.",
+            Schema.obj()) { _ ->
+            val l = names()
+            if (l.isEmpty()) ToolResult("No MCP servers yet. Search with mcp_search, then add one with mcp_add_server.")
+            else ToolResult(l.joinToString("\n") { n ->
+                val u = prefs.getString("mcp_url_$n", "") ?: ""
+                val signed = if (McpOAuth.isSignedIn(secrets, n)) "signed in" else if (mcpToken(n).isNotBlank()) "token saved" else "no credential"
+                val r = try { "${McpClient(u, mcpToken(n)).listTools().size} tools" }
+                catch (e: McpOAuth.AuthRequired) { "needs sign-in (mcp_authorize $n)" }
+                catch (e: Exception) { "failed: ${e.message?.take(90)}" }
+                "- $n: $u -> $signed, $r"
             })
         })
         registry.register(FunctionTool("mcp_remove_server", "Remove an MCP server by name.",
@@ -763,9 +862,11 @@ class MainActivity : Activity() {
                 val list = sessions[sessionId]
                 if (list != null) {
                     val icon = if (j.status == "done") "✅" else if (j.status == "stopped") "⏹" else "⚠️"
-                    list.add(ChatMessage("assistant", "$icon وكيل #${j.id} (${j.title}):\n${j.result}" + changesSince(filesBefore)))
-                    saveSessions()
-                    if (screen == "chat" && currentSession == sessionId) showScreen("chat")
+                    if (currentSession == sessionId) appendMessage("$icon وكيل #${j.id} (${j.title}):\n${j.result}" + changesSince(filesBefore))
+                    else {
+                        list.add(ChatMessage("assistant", "$icon وكيل #${j.id} (${j.title}):\n${j.result}" + changesSince(filesBefore)))
+                        saveSessions()
+                    }
                 }
                 maybeStopService()
             }
@@ -789,8 +890,9 @@ class MainActivity : Activity() {
         val registry = ToolRegistry()
         if (job.mode == "browser") {
             BrowserTools.register(registry, prefs.getBoolean("vision", true), { browser }, { workspace },
-                { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) })
-            ClipboardTools.register(registry, workspace) { this }
+                { text -> ClipboardTools.write(this, text) }, { ClipboardTools.read(this) },
+                { ClipboardTools.Scope(this) })
+            ClipboardTools.register(registry, workspace, { this }) { confirmBlocking("وكيل #${job.id}: " + it) }
             registry.guard("browser_") { if (lease.acquire("job${job.id}")) null else "The agent browser is in use by ${lease.owner}. Wait a bit and retry, or finish with what you have." }
         }
         FileTools.register(registry, workspace, if (job.mode == "browser") ({ browser }) else null)
@@ -976,6 +1078,86 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A visible line in the chat whenever a file lands in the agent's folder, with tap to open it. */
+    private fun announceFile(prefix: String, name: String, path: String, bytes: Long) {
+        runOnUiThread {
+            appendMessage("$prefix: $name (${humanSize(bytes)})\n📍 ${workspace.root.absolutePath}/$path")
+        }
+    }
+
+    /**
+     * Adds one line to the chat without rebuilding the screen. A rebuild detaches and re-attaches the
+     * agent's WebView, which is exactly what made the live view flicker while the agent worked.
+     */
+    private fun appendMessage(line: String) {
+        val list = sessions[currentSession]
+        if (list != null) {
+            val at = list.indexOfLast { it.role == "assistant" && it.content == "جاري التفكير..." }
+            if (at >= 0) list.add(at, ChatMessage("assistant", line)) else list.add(ChatMessage("assistant", line))
+            saveSessions()
+        }
+        if (screen == "chat" && ::messagesColumn.isInitialized) {
+            messagesColumn.addView(simpleBubble(line))
+            chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    /** The same look as a rendered chat bubble, without the per-message action row. */
+    private fun simpleBubble(content: String): LinearLayout {
+        val bubble = TextView(this).apply {
+            text = content
+            textSize = 14f
+            setTextColor(white)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = rounded(panel, 18)
+            setTextIsSelectable(true)
+        }
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            setPadding(0, dp(4), 0, dp(7))
+            addView(bubble, LinearLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.82f).toInt(), -2))
+        }
+        return item
+    }
+
+    /** Opens a file in whatever app on the phone can read it. */
+    private fun openFile(f: java.io.File) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "com.instinct.assistant.files", f)
+            val view = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, mimeOf(f))
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(android.content.Intent.createChooser(view, "افتح ${f.name} بـ"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "مفيش تطبيق يفتح النوع ده: ${f.name}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openFolder() {
+        val dir = workspace.root
+        val i = StorageRoot.openIntent(this, dir)
+        if (i != null) { try { startActivity(i); return } catch (_: Exception) { } }
+        Toast.makeText(this, "المجلد: ${dir.absolutePath}", Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * The agent's browser, full screen, live. It is the same WebView the agent is driving, so what he
+     * sees is exactly what the agent does, not a screenshot that lags behind.
+     */
+    private fun buildWatch() {
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(pillButton("⤡ رجوع للشات") { showScreen("chat") }.apply { textSize = 11f; setPadding(dp(9), dp(6), dp(9), dp(6)) })
+        bar.addView(pillButton("افتح في أدواتي ↗") { openAgentPageInTools() }.apply { textSize = 11f; setPadding(dp(9), dp(6), dp(9), dp(6)) })
+        bar.addView(pillButton("تحديث") { showScreen("watch") }.apply { textSize = 11f; setPadding(dp(9), dp(6), dp(9), dp(6)) })
+        val url = text("", 10f, muted, false).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; text = browser.currentUrl().ifBlank { "الوكيل لسه مفتحش صفحة" } }
+        bar.addView(url, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(bar)
+        canvasShown = true
+        attachBrowserHost(LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(4) }, observer = true, label = false)
+    }
+
     private fun buildFiles() {
         root.addView(buildHeader("الملفات", "مجلد الوكيل • اضغط ملف لعرضه، واضغط مطولاً للخيارات"))
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -986,7 +1168,9 @@ class MainActivity : Activity() {
         bar.addView(pillButton("الأدوات") { showScreen("tools") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
         bar.addView(pillButton("الشات") { showScreen("chat") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
         root.addView(bar)
-        root.addView(text("/" + filesPath, 11f, muted, false).apply { setPadding(0, dp(6), 0, dp(6)) })
+        val rootPath = try { workspace.root.absolutePath } catch (_: Exception) { "?" }
+        root.addView(text(rootPath + (if (filesPath.isBlank()) "" else "/" + filesPath), 10f, muted, false).apply { setPadding(0, dp(4), 0, dp(2)) })
+        root.addView(pillButton("📂 افتح المجلد في الملفات") { openFolder() }.apply { textSize = 11f; setPadding(dp(9), dp(6), dp(9), dp(6)) })
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(col)
@@ -1007,17 +1191,18 @@ class MainActivity : Activity() {
                 else { fileViewPath = workspace.rel(f); showScreen("file") }
             }
             row.setOnLongClickListener {
-                AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("مشاركة / حفظ على الموبايل", "نسخ المحتوى", "حذف")) { _, which ->
+                AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("افتحه في تطبيق تاني", "مشاركة / حفظ على الموبايل", "نسخ المحتوى", "حذف")) { _, which ->
                     when (which) {
-                        0 -> shareFile(f)
-                        1 -> {
+                        0 -> openFile(f)
+                        1 -> shareFile(f)
+                        2 -> {
                             if (f.length() > 500_000) Toast.makeText(this, "الملف كبير للنسخ", Toast.LENGTH_SHORT).show()
                             else {
                                 (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(f.name, f.readText()))
                                 Toast.makeText(this, "اتنسخ", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        2 -> AlertDialog.Builder(this).setMessage("أحذف ${f.name}؟").setPositiveButton("احذف") { _, _ ->
+                        3 -> AlertDialog.Builder(this).setMessage("أحذف ${f.name}؟").setPositiveButton("احذف") { _, _ ->
                             workspace.delete(workspace.rel(f)); showScreen("files")
                         }.setNegativeButton("لا", null).show()
                     }
@@ -1035,6 +1220,7 @@ class MainActivity : Activity() {
         if (f != null && f.isFile) {
             bar.addView(pillButton("تحرير") { showScreen("edit") }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
             bar.addView(pillButton("مشاركة") { shareFile(f) }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
+            bar.addView(pillButton("افتح") { openFile(f) }.apply { textSize = 12f; setPadding(dp(10), dp(8), dp(10), dp(8)) })
         }
         root.addView(bar)
         val scroll = ScrollView(this)
@@ -1198,12 +1384,28 @@ class MainActivity : Activity() {
                 runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
             }
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        mr.addView(pillButton("دخول") {
+            val n = mcpName.text.toString().trim().lowercase()
+            val u = prefs.getString("mcp_url_$n", "") ?: ""
+            if (u.isBlank()) { Toast.makeText(this, "احفظ الخادم الأول", Toast.LENGTH_SHORT).show(); return@pillButton }
+            val msg = McpOAuth.start(this, prefs, n, u)
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         mr.addView(pillButton("حذف") {
             val n = mcpName.text.toString().trim().lowercase()
             if (n in mcpNames()) { secrets.save("mcp_$n", ""); prefs.edit().remove("mcp_url_$n").putString("mcp_names", (mcpNames() - n).joinToString(",")).apply(); refreshMcp() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         form.addView(mr)
         form.addView(mcpList, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        form.addView(text("مجلد الوكيل", 13f, muted, true))
+        form.addView(text(try { workspace.root.absolutePath } catch (_: Exception) { "?" }, 11f, white, false).apply {
+            setPadding(dp(4), dp(4), dp(4), dp(6)); setTextIsSelectable(true)
+        })
+        val stRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        stRow.addView(pillButton("افتح المجلد") { openFolder() }, LinearLayout.LayoutParams(0, -2, 1f))
+        stRow.addView(pillButton("إذن التخزين") { askStoragePermission() }, LinearLayout.LayoutParams(0, -2, 1f))
+        form.addView(stRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        form.addView(text("كل حاجة الوكيل بيعملها (تنزيلات، ملفات، كود، ملاحظات) بتتخزن هنا، وتقدر تفتحها من أي تطبيق ملفات.", 11f, muted, false).apply { setPadding(dp(4), 0, dp(4), dp(12)) })
         form.addView(text("مفتاح API", 13f, muted, true))
         keyInput = settingField("API key", apiKey).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
