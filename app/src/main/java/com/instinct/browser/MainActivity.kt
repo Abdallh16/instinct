@@ -702,7 +702,8 @@ class MainActivity : Activity() {
         registry.register(FunctionTool("mcp_add_server",
             "Add an MCP (Model Context Protocol) server so its tools become available to you. name: short id such as notion. url: the server's MCP endpoint (https). token: optional bearer token. Its tools appear as mcp_<name>__<tool> from the user's NEXT message, because the tool list is built at the start of every run.",
             Schema.obj(listOf("name", "url"), "name" to Schema.str("short id, a-z 0-9 _ -"),
-                "url" to Schema.str("https MCP endpoint"), "token" to Schema.str("optional bearer token"))) { a ->
+                "url" to Schema.str("https MCP endpoint"), "token" to Schema.str("optional bearer token"),
+                "transport" to Schema.enum("auto", "http", "sse", description = "auto (default) tries streamable HTTP, then the older SSE stream"))) { a ->
             val n = a.optString("name").trim().lowercase().replace(Regex("[^a-z0-9_-]"), "")
             val u = a.optString("url").trim()
             val tok = a.optString("token").trim()
@@ -714,11 +715,18 @@ class MainActivity : Activity() {
                     secrets.save("mcp_$n", tok)
                     prefs.edit().putString("mcp_url_$n", u).apply()
                     saveNames(names() + n)
-                    val probe = try { "connected, ${McpClient(u, tok).listTools().size} tools" }
+                    val tr = a.optString("transport", "auto").ifBlank { "auto" }
+                    prefs.edit().putString("mcp_transport_$n", tr).apply()
+                    val probe = try { "connected, ${McpClient(u, tok, tr).listTools().size} tools" }
                     catch (e: Exception) { "saved, but the connection test failed: ${e.message?.take(140)}" }
                     ToolResult("MCP server '$n' saved ($u): $probe. Tell the user it is on, and that its tools show up from their next message.")
                 }
             }
+        })
+        registry.register(FunctionTool("mcp_search",
+            "Search the public MCP registry for a server that does what the user wants (notion, github, weather, ...). Returns each server with its transport and URL, and says which are remote (usable on this phone) and which are stdio-only (cannot run here). Then add the one you pick with mcp_add_server.",
+            Schema.obj(emptyList(), "query" to Schema.str("what to look for, e.g. notion or calendar"), "limit" to Schema.int("default 12"))) { a ->
+            ToolResult(McpRegistry.search(a.optString("query"), a.optInt("limit", 12)))
         })
         registry.register(FunctionTool("mcp_list_servers",
             "List the configured MCP servers and test each one now.", Schema.obj()) { _ ->

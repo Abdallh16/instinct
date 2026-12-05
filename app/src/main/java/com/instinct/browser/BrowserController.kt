@@ -223,13 +223,29 @@ class BrowserController(
         return head + drainEvents() + "\n" + snapshot()
     }
 
+    /**
+     * Wait for a load to finish, then for the DOM to stop changing. The old fixed 750ms sleep made every
+     * click feel slow; now a click on a page that reacts at once continues in ~250ms, and a slow page still
+     * gets its time (the load wait keeps the full timeout, the quiet wait is capped so busy pages do not stall).
+     */
     fun waitIdle(timeoutMs: Long = 4000) {
-        val t0 = SystemClock.uptimeMillis()
-        val end = t0 + timeoutMs
-        Thread.sleep(500)
-        while (SystemClock.uptimeMillis() < end && loading[active()] == true) Thread.sleep(150)
-        Thread.sleep(250)
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        Thread.sleep(80)
+        while (SystemClock.uptimeMillis() < end && loading[active()] == true) Thread.sleep(120)
+        val quietEnd = minOf(end, SystemClock.uptimeMillis() + 1600)
+        var last = -1L
+        var quiet = 0
+        while (SystemClock.uptimeMillis() < quietEnd) {
+            val n = try { executeJavaScript(MUT_PROBE, 3)?.trim()?.toLongOrNull() } catch (_: Exception) { null }
+            if (n != null && n == last) { if (++quiet >= 2) return } else quiet = 0
+            if (n != null) last = n
+            Thread.sleep(90)
+        }
     }
+
+    private val MUT_PROBE = "(function(){try{if(!window.__aiMo){window.__aiMutN=0;window.__aiMo=new MutationObserver(function(){window.__aiMutN++});" +
+        "window.__aiMo.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});}" +
+        "return String(window.__aiMutN);}catch(e){return '-1'}})()"
 
     fun currentUrl(): String = lastUrl.ifBlank { active().url.orEmpty() }
 
@@ -322,7 +338,7 @@ class BrowserController(
         waitIdle(2500)
         var note = ""
         if (pageSig() == before) {
-            Thread.sleep(700)
+            Thread.sleep(400)
             if (pageSig() == before) {
                 if (how == "tap") {
                     // The tap landed on nothing useful: try a script click once. Checked/expanded state is in the

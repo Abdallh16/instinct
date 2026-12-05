@@ -47,5 +47,46 @@ class McpClientTest {
         assertTrue(seen.any { it.contains("Mcp-Session-Id: S1") && it.contains("Authorization: Bearer TOK") })
         ss.close()
     }
+    /** A fake legacy HTTP+SSE MCP server: one GET stream that announces an endpoint, then 202 answers to POSTs. */
+    @Test fun legacySseTransport() {
+        val ss = ServerSocket(0)
+        val lock = Object()
+        var stream: java.net.Socket? = null
+        thread(isDaemon = true) {
+            try {
+                val s1 = ss.accept()
+                val o1 = s1.getOutputStream()
+                o1.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n" +
+                    "event: endpoint\ndata: /message?sessionId=S1\n\n").toByteArray()); o1.flush()
+                synchronized(lock) { stream = s1; lock.notifyAll() }
+                while (!ss.isClosed) {
+                    val s2 = ss.accept()
+                    val inp = s2.getInputStream().buffered()
+                    val head = StringBuilder()
+                    while (!head.endsWith("\r\n\r\n")) { val ch = inp.read(); if (ch < 0) break; head.append(ch.toChar()) }
+                    val len = Regex("(?i)content-length: (\\d+)").find(head)!!.groupValues[1].toInt()
+                    val body = String(ByteArray(len).also { var o = 0; while (o < len) o += inp.read(it, o, len - o) })
+                    s2.getOutputStream().write("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".toByteArray()); s2.close()
+                    val req = JSONObject(body); val id = req.opt("id")
+                    val reply = when (req.optString("method")) {
+                        "initialize" -> """{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}"""
+                        "tools/list" -> """{"jsonrpc":"2.0","id":$id,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}"""
+                        "tools/call" -> """{"jsonrpc":"2.0","id":$id,"result":{"content":[{"type":"text","text":"pong"}]}}"""
+                        else -> null
+                    }
+                    if (reply != null) {
+                        val so = synchronized(lock) { stream!!.getOutputStream() }
+                        so.write("event: message\ndata: $reply\n\n".toByteArray()); so.flush()
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        val c = McpClient("http://127.0.0.1:${ss.localPort}/mcp", "", "sse")
+        val tools = c.listTools()
+        assertEquals(1, tools.size); assertEquals("ping", tools[0].name)
+        assertEquals("pong", c.call("ping", JSONObject()))
+        c.close(); ss.close()
+    }
+
     @Test fun names() { assertEquals("mcp_gh__create_issue", McpTools.safeName("gh", "create_issue")); assertTrue(McpTools.safeName("a b", "x.y").all { it.isLetterOrDigit() || it == '_' || it == '-' }) }
 }
