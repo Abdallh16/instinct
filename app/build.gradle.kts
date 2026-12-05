@@ -12,8 +12,8 @@ android {
         applicationId = "com.instinct.assistant"
         minSdk = 29
         targetSdk = 35
-        versionCode = 901
-        versionName = "0.9.1-private"
+        versionCode = 902
+        versionName = "0.9.2-stablekey"
         ndk { abiFilters += listOf("armeabi-v7a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,6 +25,23 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    // One fixed signing key for every build (from CI secrets), so each release installs over the last one.
+    // Without the secrets (a local build) it falls back to the normal debug key.
+    val ksPath = System.getenv("INSTINCT_KEYSTORE_PATH")
+    if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+        signingConfigs {
+            create("stable") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("INSTINCT_KEYSTORE_PASSWORD")
+                keyAlias = "instinct"
+                keyPassword = System.getenv("INSTINCT_KEYSTORE_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+        buildTypes { getByName("debug") { signingConfig = signingConfigs.getByName("stable") } }
     }
 
     testOptions { unitTests.isReturnDefaultValues = true }

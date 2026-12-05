@@ -27,8 +27,19 @@ jobs:
           gradle-version: "8.9"
       - name: Unit tests
         run: gradle testDebugUnitTest
+      - name: Restore the fixed signing key
+        env:
+          KS_B64: ${{ secrets.INSTINCT_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/instinct.jks"; echo "INSTINCT_KEYSTORE_PATH=$RUNNER_TEMP/instinct.jks" >> "$GITHUB_ENV"; fi
       - name: Assemble debug APK
+        env:
+          INSTINCT_KEYSTORE_PASSWORD: ${{ secrets.INSTINCT_KEYSTORE_PASSWORD }}
         run: gradle assembleDebug
+      - name: Show signature
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
+          $BT/apksigner verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -E "Verified using v[12] |certificate SHA-256"
       - name: ABI check (no native code, so it runs on ARMv7)
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
